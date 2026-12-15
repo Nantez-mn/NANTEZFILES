@@ -1,0 +1,1465 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RemoveCircleOutline
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.model.AudioPlaylist
+import com.example.model.FileCategory
+import com.example.model.FileOrigin
+import com.example.model.FolderItem
+import com.example.model.ManagedFile
+import com.example.model.SortOption
+import com.example.ui.FilesUiState
+import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileOverflowMenu
+import com.example.ui.components.ManagedFileRow
+import com.example.ui.components.MediaFormats
+import com.example.ui.components.NowPlayingDots4x5
+import com.example.ui.components.RecentCardPreview
+import com.example.ui.components.RenameFileDialog
+import com.example.util.FileUtils
+
+sealed interface BrowserScope {
+    data object RecentAll : BrowserScope
+    data class Category(val category: FileCategory) : BrowserScope
+    data object Starred : BrowserScope
+    data object InternalStorage : BrowserScope
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FileBrowserScreen(
+    scope: BrowserScope,
+    uiState: FilesUiState,
+    listDirectories: suspend (String) -> List<FolderItem>,
+    onBack: () -> Unit,
+    onOpenSecretSafe: () -> Unit = {},
+    onSortChange: (SortOption) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onSelectAll: (List<ManagedFile>) -> Unit,
+    onClearSelection: () -> Unit,
+    onManualRescan: () -> Unit,
+    onCreateFolder: (String, String, () -> Unit) -> Unit,
+    onPreviewFile: (ManagedFile) -> Unit,
+    onEditFile: (ManagedFile) -> Unit = {},
+    onConvertFile: (ManagedFile) -> Unit,
+    onBatchImagesToPdf: (List<ManagedFile>) -> Unit,
+    onBatchZip: (List<ManagedFile>) -> Unit,
+    onToggleStar: (ManagedFile) -> Unit,
+    onRenameFile: (ManagedFile, String) -> Unit,
+    onMoveSafe: (ManagedFile) -> Unit,
+    onExportDownloads: (ManagedFile) -> Unit,
+    onShareFile: (ManagedFile) -> Unit,
+    onOpenExternal: (ManagedFile) -> Unit,
+    onDeleteFiles: (List<ManagedFile>) -> Unit,
+    activeAudioId: String? = null,
+    isAudioPlaying: Boolean = false,
+    onPlayAudioWithQueue: (ManagedFile, List<ManagedFile>, String) -> Unit = { file, _, _ -> onPreviewFile(file) },
+    onCreatePlaylist: (String, List<String>) -> Unit = { _, _ -> },
+    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onAddTracksToPlaylist: (String, String, List<String>) -> Unit = { _, _, _ -> },
+    onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
+    onMoveFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> }
+) {
+    var currentRelDir by remember(scope) { mutableStateOf("") }
+    var dirRefreshTick by remember { mutableIntStateOf(0) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
+    var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var pendingMoveFolderFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
+    var pendingBatchPlaylistTracks by remember { mutableStateOf<List<ManagedFile>?>(null) }
+
+    // Inline Search + Grid vs Align + Video Category Chips + Audio Playlists
+    var browserQuery by remember(scope) { mutableStateOf("") }
+    var isGridView by remember(scope) {
+        mutableStateOf(scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES))
+    }
+    var selectedVideoCategory by remember(scope) { mutableStateOf("All") }
+
+    val isAudioCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.AUDIO
+    val isVideoCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.VIDEOS
+    val isImageCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.IMAGES
+    var audioSectionTab by remember(scope) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
+    var openedPlaylistId by remember(scope) { mutableStateOf<String?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var renamePlaylistTarget by remember { mutableStateOf<AudioPlaylist?>(null) }
+    var addToPlaylistTargetFile by remember { mutableStateOf<ManagedFile?>(null) }
+    var addSongsPickerForPlaylist by remember { mutableStateOf<AudioPlaylist?>(null) }
+
+    fun stepBackOrExit() {
+        when {
+            showSortMenu -> showSortMenu = false
+            uiState.selectedIds.isNotEmpty() -> onClearSelection()
+            isAudioCategoryScreen && openedPlaylistId != null -> openedPlaylistId = null
+            isAudioCategoryScreen && audioSectionTab == 1 -> audioSectionTab = 0
+            isVideoCategoryScreen && selectedVideoCategory != "All" -> selectedVideoCategory = "All"
+            browserQuery.isNotEmpty() -> browserQuery = ""
+            scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty() -> {
+                currentRelDir = currentRelDir.substringBeforeLast('/', "")
+            }
+            else -> onBack()
+        }
+    }
+
+    BackHandler(
+        enabled = showSortMenu ||
+            uiState.selectedIds.isNotEmpty() ||
+            (isAudioCategoryScreen && (openedPlaylistId != null || audioSectionTab == 1)) ||
+            (isVideoCategoryScreen && selectedVideoCategory != "All") ||
+            browserQuery.isNotEmpty() ||
+            (scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty())
+    ) {
+        stepBackOrExit()
+    }
+
+    val baseFiles = remember(scope, uiState.files, uiState.starredFiles, currentRelDir) {
+        when (scope) {
+            BrowserScope.RecentAll -> uiState.files.sortedByDescending { it.lastModified }
+            is BrowserScope.Category -> {
+                if (scope.category == FileCategory.DOWNLOADS) {
+                    uiState.files.filter { it.isInDownloads || it.category == FileCategory.DOWNLOADS }
+                } else {
+                    uiState.files.filter { it.category == scope.category }
+                }
+            }
+            BrowserScope.Starred -> uiState.starredFiles
+            BrowserScope.InternalStorage -> {
+                uiState.files.filter { file ->
+                    if (file.origin == FileOrigin.SAFE_FOLDER) return@filter false
+                    val parent = file.relativePath.substringBeforeLast('/', "")
+                    parent == currentRelDir
+                }
+            }
+        }
+    }
+
+    val videoCategories = remember(baseFiles, isVideoCategoryScreen) {
+        if (!isVideoCategoryScreen) {
+            emptyList()
+        } else {
+            val baseCats = linkedSetOf("All", "Camera", "Downloads", "Movies", "Recordings", "Short Clips")
+            val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
+            baseFiles.map { it.parentFolder.trim() }
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .forEach { (folderName, _) ->
+                    if (seenLower.add(folderName.lowercase())) {
+                        baseCats.add(folderName)
+                    }
+                }
+            baseCats.toList()
+        }
+    }
+
+    val displayedFiles = remember(baseFiles, browserQuery, selectedVideoCategory, isVideoCategoryScreen) {
+        val byVideoCategory = if (!isVideoCategoryScreen || selectedVideoCategory == "All") {
+            baseFiles
+        } else {
+            when (selectedVideoCategory) {
+                "Camera" -> baseFiles.filter {
+                    it.relativePath.contains("DCIM", true) || it.parentFolder.contains("Camera", true)
+                }
+                "Downloads" -> baseFiles.filter {
+                    it.isInDownloads || it.parentFolder.contains("Download", true)
+                }
+                "Movies" -> baseFiles.filter {
+                    it.relativePath.contains("Movies", true) || it.parentFolder.contains("Movies", true)
+                }
+                "Recordings" -> baseFiles.filter {
+                    it.relativePath.contains("Screen", true) || it.relativePath.contains("Record", true)
+                }
+                "Short Clips" -> baseFiles.filter { it.sizeBytes <= 8L * 1024L * 1024L }
+                else -> baseFiles.filter { it.parentFolder.equals(selectedVideoCategory, ignoreCase = true) }
+            }
+        }
+        val q = browserQuery.trim().lowercase()
+        if (q.isEmpty()) byVideoCategory else {
+            byVideoCategory.filter {
+                it.name.lowercase().contains(q) ||
+                    it.parentFolder.lowercase().contains(q) ||
+                    it.extension.lowercase().contains(q)
+            }
+        }
+    }
+
+    var diskDirectories by remember(scope, currentRelDir) { mutableStateOf<List<FolderItem>>(emptyList()) }
+    LaunchedEffect(scope, currentRelDir, dirRefreshTick, uiState.hasAllFilesAccess, uiState.lastScanTime) {
+        diskDirectories = if (scope is BrowserScope.InternalStorage) {
+            listDirectories(currentRelDir)
+        } else {
+            emptyList()
+        }
+    }
+
+    val subDirectories = remember(scope, currentRelDir, diskDirectories, uiState.files, browserQuery) {
+        if (scope !is BrowserScope.InternalStorage) {
+            emptyList()
+        } else {
+            val prefix = if (currentRelDir.isEmpty()) "" else "$currentRelDir/"
+            val virtualCounts = LinkedHashMap<String, Int>()
+            uiState.files.forEach { file ->
+                if (file.origin == FileOrigin.SAFE_FOLDER) return@forEach
+                val rel = file.relativePath.trimStart('/')
+                if (prefix.isEmpty() || rel.startsWith(prefix)) {
+                    val remainder = if (prefix.isEmpty()) rel else rel.removePrefix(prefix)
+                    val slashIdx = remainder.indexOf('/')
+                    if (slashIdx > 0) {
+                        val subName = remainder.substring(0, slashIdx)
+                        virtualCounts[subName] = (virtualCounts[subName] ?: 0) + 1
+                    }
+                }
+            }
+            val merged = LinkedHashMap<String, FolderItem>()
+            diskDirectories.forEach { folder ->
+                merged[folder.name.lowercase()] = folder
+            }
+            virtualCounts.forEach { (name, count) ->
+                val key = name.lowercase()
+                if (!merged.containsKey(key)) {
+                    val relPath = if (currentRelDir.isEmpty()) name else "$currentRelDir/$name"
+                    merged[key] = FolderItem(
+                        name = name,
+                        relativePath = relPath,
+                        absolutePath = "virtual://$relPath",
+                        childCount = count
+                    )
+                }
+            }
+            val q = browserQuery.trim().lowercase()
+            merged.values
+                .filter { q.isEmpty() || it.name.lowercase().contains(q) }
+                .sortedBy { it.name.lowercase() }
+        }
+    }
+
+    val title = when (scope) {
+        BrowserScope.RecentAll -> "Recent files"
+        is BrowserScope.Category -> scope.category.label
+        BrowserScope.Starred -> "Starred"
+        BrowserScope.InternalStorage -> if (currentRelDir.isEmpty()) "Folders" else currentRelDir.substringAfterLast('/')
+    }
+
+    val selectedFiles = remember(displayedFiles, uiState.selectedIds) {
+        displayedFiles.filter { uiState.selectedIds.contains(it.id) }
+    }
+    val inSelectionMode = selectedFiles.isNotEmpty()
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            if (inSelectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Rounded.Close, "Clear selection")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedFiles.size} selected",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    },
+                    actions = {
+                        IconButton(onClick = { onSelectAll(displayedFiles) }) {
+                            Icon(Icons.Rounded.SelectAll, "Select all")
+                        }
+                        val selectedAudio = selectedFiles.filter { MediaFormats.isAudio(it) }
+                        if (selectedAudio.isNotEmpty()) {
+                            IconButton(
+                                onClick = { pendingBatchPlaylistTracks = selectedAudio },
+                                modifier = Modifier.testTag("batch_add_to_playlist_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add selected to playlist")
+                            }
+                        }
+                        IconButton(
+                            onClick = { pendingMoveFolderFiles = selectedFiles },
+                            modifier = Modifier.testTag("batch_move_to_folder_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move selected to folder")
+                        }
+                        if (selectedFiles.size == 1) {
+                            IconButton(onClick = {
+                                val target = selectedFiles.first()
+                                onClearSelection()
+                                onConvertFile(target)
+                            }) {
+                                Icon(Icons.Rounded.SwapHoriz, "Convert file")
+                            }
+                        } else if (selectedFiles.all { it.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp") }) {
+                            IconButton(onClick = {
+                                val imgs = selectedFiles.toList()
+                                onClearSelection()
+                                onBatchImagesToPdf(imgs)
+                            }) {
+                                Icon(Icons.Rounded.PictureAsPdf, "Combine images to PDF")
+                            }
+                        }
+                        IconButton(onClick = {
+                            val items = selectedFiles.toList()
+                            onClearSelection()
+                            onBatchZip(items)
+                        }) {
+                            Icon(Icons.Rounded.FolderZip, "Compress to ZIP")
+                        }
+                        IconButton(
+                            onClick = { pendingDeleteList = selectedFiles },
+                            modifier = Modifier.testTag("batch_delete_button")
+                        ) {
+                            Icon(Icons.Rounded.Delete, "Move selected to Trash", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = { stepBackOrExit() }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(title, style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = "${displayedFiles.size} file(s) · Long-press to multi-select",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { isGridView = !isGridView },
+                            modifier = Modifier.testTag("browser_layout_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                contentDescription = if (isGridView) "Switch to Align (List) view" else "Switch to Grid view"
+                            )
+                        }
+                        if (scope is BrowserScope.InternalStorage) {
+                            IconButton(onClick = { showNewFolderDialog = true }) {
+                                Icon(Icons.Rounded.CreateNewFolder, "New folder")
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { showSortMenu = true }) {
+                                Icon(Icons.AutoMirrored.Rounded.Sort, "Sort")
+                            }
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                SortOption.entries.forEach { opt ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                opt.label,
+                                                fontWeight = if (opt == uiState.sortOption) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (opt == uiState.sortOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            showSortMenu = false
+                                            onSortChange(opt)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = onManualRescan) {
+                            Icon(Icons.Rounded.Refresh, "Refresh index")
+                        }
+                        // Discreet hidden dot colored identically to the page background inside Folders (InternalStorage)
+                        if (scope is BrowserScope.InternalStorage) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable(onClick = onOpenSecretSafe)
+                                    .testTag("hidden_safe_dot"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.background)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Audio All Tracks vs Playlists tabs
+            if (isAudioCategoryScreen) {
+                item {
+                    SecondaryTabRow(selectedTabIndex = audioSectionTab) {
+                        Tab(
+                            selected = audioSectionTab == 0,
+                            onClick = {
+                                audioSectionTab = 0
+                                openedPlaylistId = null
+                            },
+                            text = { Text("All Tracks (${baseFiles.size})") },
+                            icon = { Icon(Icons.Rounded.MusicNote, null, modifier = Modifier.size(18.dp)) }
+                        )
+                        Tab(
+                            selected = audioSectionTab == 1,
+                            onClick = { audioSectionTab = 1 },
+                            text = { Text("Playlists (${uiState.playlists.size})") },
+                            icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(18.dp)) }
+                        )
+                    }
+                }
+            }
+
+            // Inline Search inside browser
+            if (!isAudioCategoryScreen || audioSectionTab == 0) {
+                item {
+                    OutlinedTextField(
+                        value = browserQuery,
+                        onValueChange = { browserQuery = it },
+                        placeholder = {
+                            Text(
+                                if (isVideoCategoryScreen) "Search videos by name or folder…"
+                                else "Search in $title…"
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        trailingIcon = {
+                            if (browserQuery.isNotEmpty()) {
+                                IconButton(onClick = { browserQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("browser_search_input")
+                    )
+                }
+            }
+
+            // Auto-detected Video top folders / category filter chips
+            if (isVideoCategoryScreen && videoCategories.isNotEmpty()) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(videoCategories) { cat ->
+                            FilterChip(
+                                selected = selectedVideoCategory == cat,
+                                onClick = { selectedVideoCategory = cat },
+                                label = { Text(cat) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (scope is BrowserScope.InternalStorage) {
+                item {
+                    val parts = if (currentRelDir.isBlank()) emptyList() else currentRelDir.split("/")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            AssistChip(
+                                onClick = { currentRelDir = "" },
+                                label = { Text("Folders") }
+                            )
+                        }
+                        parts.forEachIndexed { idx, segment ->
+                            item {
+                                val targetPath = parts.take(idx + 1).joinToString("/")
+                                AssistChip(
+                                    onClick = { currentRelDir = targetPath },
+                                    label = { Text(segment) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (subDirectories.isNotEmpty()) {
+                items(subDirectories, key = { "dir_${it.absolutePath}" }) { folder ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { currentRelDir = folder.relativePath },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(42.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(folder.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "${folder.childCount} item(s)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isAudioCategoryScreen && audioSectionTab == 1) {
+                val openedPlaylist = uiState.playlists.firstOrNull { it.id == openedPlaylistId }
+                if (openedPlaylist == null) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Your Audio Playlists",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Button(
+                                onClick = { showCreatePlaylistDialog = true },
+                                modifier = Modifier.testTag("create_playlist_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New Playlist")
+                            }
+                        }
+                    }
+                    if (uiState.playlists.isEmpty()) {
+                        item {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.LibraryMusic, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                                    Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Create a playlist to keep groups of songs separate. Playing inside a playlist only plays tracks in that playlist.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val audioMap = baseFiles.associateBy { it.id }
+                        items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
+                            val resolvedTracks = playlist.trackIds.mapNotNull { audioMap[it] }
+                            var plMenuExpanded by remember { mutableStateOf(false) }
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { openedPlaylistId = playlist.id },
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(46.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(playlist.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "${resolvedTracks.size} track(s)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (resolvedTracks.isNotEmpty()) {
+                                        IconButton(onClick = {
+                                            onPlayAudioWithQueue(resolvedTracks.first(), resolvedTracks, playlist.name)
+                                            onPreviewFile(resolvedTracks.first())
+                                        }) {
+                                            Icon(Icons.Rounded.PlayArrow, "Play playlist", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    Box {
+                                        IconButton(onClick = { plMenuExpanded = true }) {
+                                            Icon(Icons.Rounded.MoreVert, "Playlist actions")
+                                        }
+                                        DropdownMenu(expanded = plMenuExpanded, onDismissRequest = { plMenuExpanded = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Add songs…") },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                                                onClick = { plMenuExpanded = false; addSongsPickerForPlaylist = playlist }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Rename") },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                                onClick = { plMenuExpanded = false; renamePlaylistTarget = playlist }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                                                onClick = { plMenuExpanded = false; onDeletePlaylist(playlist.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val audioMap = baseFiles.associateBy { it.id }
+                    val playlistTracks = openedPlaylist.trackIds.mapNotNull { audioMap[it] }
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                IconButton(onClick = { openedPlaylistId = null }) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back to playlists")
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(openedPlaylist.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "${playlistTracks.size} track(s) · Scoped queue",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                AssistChip(
+                                    onClick = { addSongsPickerForPlaylist = openedPlaylist },
+                                    label = { Text("Add") },
+                                    leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp)) }
+                                )
+                                if (playlistTracks.isNotEmpty()) {
+                                    Button(onClick = {
+                                        onPlayAudioWithQueue(playlistTracks.first(), playlistTracks, openedPlaylist.name)
+                                        onPreviewFile(playlistTracks.first())
+                                    }) {
+                                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Play")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (playlistTracks.isEmpty()) {
+                        item {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Playlist is empty", style = MaterialTheme.typography.titleSmall)
+                                    Button(onClick = { addSongsPickerForPlaylist = openedPlaylist }) {
+                                        Text("Add Audio Tracks")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(playlistTracks, key = { "pltrack_${openedPlaylist.id}_${it.id}" }) { track ->
+                            val isActiveTrack = track.id == activeAudioId
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ManagedFileRow(
+                                    file = track,
+                                    isSelected = false,
+                                    inSelectionMode = false,
+                                    isActivePlayingTrack = isActiveTrack,
+                                    isAudioPlaying = isAudioPlaying,
+                                    onClick = {
+                                        onPlayAudioWithQueue(track, playlistTracks, openedPlaylist.name)
+                                        onPreviewFile(track)
+                                    },
+                                    onLongClick = { onToggleSelect(track.id) },
+                                    onPreview = {
+                                        onPlayAudioWithQueue(track, playlistTracks, openedPlaylist.name)
+                                        onPreviewFile(track)
+                                    },
+                                    onEdit = { onEditFile(track) },
+                                    onConvert = { onConvertFile(track) },
+                                    onToggleStar = { onToggleStar(track) },
+                                    onRename = { pendingRename = track },
+                                    onMoveSafe = { onMoveSafe(track) },
+                                    onExportDownloads = { onExportDownloads(track) },
+                                    onShare = { onShareFile(track) },
+                                    onOpenExternal = { onOpenExternal(track) },
+                                    onDelete = { pendingDeleteList = listOf(track) },
+                                    onAddToPlaylist = { addToPlaylistTargetFile = track },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onRemoveTrackFromPlaylist(openedPlaylist.id, track.id) }
+                                ) {
+                                    Icon(Icons.Rounded.RemoveCircleOutline, "Remove from playlist", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (displayedFiles.isEmpty() && subDirectories.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Nothing here yet", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = if (browserQuery.isNotBlank()) "No items match \"$browserQuery\"."
+                                else "Files added to this folder or category are detected automatically.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (isGridView) {
+                val gridColumns = if (isVideoCategoryScreen || isImageCategoryScreen) 4 else 2
+                val rows = displayedFiles.chunked(gridColumns)
+                items(rows, key = { row -> row.joinToString("|") { it.id } }) { rowFiles ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (gridColumns == 4) 6.dp else 10.dp)
+                    ) {
+                        rowFiles.forEach { file ->
+                            val selected = uiState.selectedIds.contains(file.id)
+                            val isActiveTrack = file.id == activeAudioId
+                            BrowserGridFileCard(
+                                file = file,
+                                isSelected = selected,
+                                inSelectionMode = inSelectionMode,
+                                compactFourCol = (gridColumns == 4),
+                                isActivePlayingTrack = isActiveTrack,
+                                isAudioPlaying = isAudioPlaying,
+                                onClick = {
+                                    if (inSelectionMode) {
+                                        onToggleSelect(file.id)
+                                    } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
+                                        val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
+                                        onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                        onPreviewFile(file)
+                                    } else {
+                                        onPreviewFile(file)
+                                    }
+                                },
+                                onLongClick = { onToggleSelect(file.id) },
+                                onEdit = { onEditFile(file) },
+                                onConvert = { onConvertFile(file) },
+                                onToggleStar = { onToggleStar(file) },
+                                onRename = { pendingRename = file },
+                                onMoveSafe = { onMoveSafe(file) },
+                                onExportDownloads = { onExportDownloads(file) },
+                                onShare = { onShareFile(file) },
+                                onOpenExternal = { onOpenExternal(file) },
+                                onDelete = { pendingDeleteList = listOf(file) },
+                                onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(gridColumns - rowFiles.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                items(displayedFiles, key = { it.id }) { file ->
+                    val selected = uiState.selectedIds.contains(file.id)
+                    val isActiveTrack = file.id == activeAudioId
+                    ManagedFileRow(
+                        file = file,
+                        isSelected = selected,
+                        inSelectionMode = inSelectionMode,
+                        isActivePlayingTrack = isActiveTrack,
+                        isAudioPlaying = isAudioPlaying,
+                        onClick = {
+                            if (inSelectionMode) {
+                                onToggleSelect(file.id)
+                            } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
+                                val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
+                                onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                onPreviewFile(file)
+                            } else {
+                                onPreviewFile(file)
+                            }
+                        },
+                        onLongClick = { onToggleSelect(file.id) },
+                        onPreview = {
+                            if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
+                                val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
+                                onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                            }
+                            onPreviewFile(file)
+                        },
+                        onEdit = { onEditFile(file) },
+                        onConvert = { onConvertFile(file) },
+                        onToggleStar = { onToggleStar(file) },
+                        onRename = { pendingRename = file },
+                        onMoveSafe = { onMoveSafe(file) },
+                        onExportDownloads = { onExportDownloads(file) },
+                        onShare = { onShareFile(file) },
+                        onOpenExternal = { onOpenExternal(file) },
+                        onDelete = { pendingDeleteList = listOf(file) },
+                        onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreatePlaylistDialog) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            title = { Text("New Audio Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Playlist name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreatePlaylist(name, emptyList())
+                        showCreatePlaylistDialog = false
+                    },
+                    enabled = name.isNotBlank()
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylistDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    renamePlaylistTarget?.let { targetPl ->
+        var newName by remember(targetPl.id) { mutableStateOf(targetPl.name) }
+        AlertDialog(
+            onDismissRequest = { renamePlaylistTarget = null },
+            title = { Text("Rename Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    label = { Text("Playlist name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenamePlaylist(targetPl.id, newName)
+                        renamePlaylistTarget = null
+                    },
+                    enabled = newName.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamePlaylistTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    addToPlaylistTargetFile?.let { audioFile ->
+        var quickNewName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addToPlaylistTargetFile = null },
+            title = { Text("Add to Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(audioFile.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    uiState.playlists.forEach { pl ->
+                        Surface(
+                            onClick = {
+                                onAddTracksToPlaylist(pl.id, pl.name, listOf(audioFile.id))
+                                addToPlaylistTargetFile = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(pl.name, style = MaterialTheme.typography.titleSmall)
+                                Text("${pl.trackIds.size} tracks", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = quickNewName,
+                        onValueChange = { quickNewName = it },
+                        singleLine = true,
+                        label = { Text("Or create new playlist…") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreatePlaylist(quickNewName, listOf(audioFile.id))
+                        addToPlaylistTargetFile = null
+                    },
+                    enabled = quickNewName.isNotBlank()
+                ) { Text("Create & Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addToPlaylistTargetFile = null }) { Text("Close") }
+            }
+        )
+    }
+
+    addSongsPickerForPlaylist?.let { targetPl ->
+        val allAudio = remember(uiState.files) { uiState.files.filter { MediaFormats.isAudio(it) } }
+        var checkedIds by remember(targetPl.id) { mutableStateOf(targetPl.trackIds.toSet()) }
+        AlertDialog(
+            onDismissRequest = { addSongsPickerForPlaylist = null },
+            title = { Text("Add Songs to ${targetPl.name}") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(allAudio, key = { "pick_${it.id}" }) { track ->
+                        val isChecked = checkedIds.contains(track.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    checkedIds = if (isChecked) checkedIds - track.id else checkedIds + track.id
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = isChecked, onCheckedChange = {
+                                checkedIds = if (isChecked) checkedIds - track.id else checkedIds + track.id
+                            })
+                            Spacer(Modifier.width(6.dp))
+                            Text(track.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val toAdd = checkedIds.filterNot { targetPl.trackIds.contains(it) }
+                    if (toAdd.isNotEmpty()) {
+                        onAddTracksToPlaylist(targetPl.id, targetPl.name, toAdd)
+                    }
+                    addSongsPickerForPlaylist = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addSongsPickerForPlaylist = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeleteList?.let { targets ->
+        DeleteConfirmDialog(
+            files = targets,
+            onConfirm = {
+                onDeleteFiles(targets)
+                pendingDeleteList = null
+            },
+            onDismiss = { pendingDeleteList = null }
+        )
+    }
+
+    pendingRename?.let { target ->
+        RenameFileDialog(
+            file = target,
+            onConfirm = { newName -> onRenameFile(target, newName) },
+            onDismiss = { pendingRename = null }
+        )
+    }
+
+    if (showNewFolderDialog) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            title = { Text("Create folder") },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    singleLine = true,
+                    label = { Text("Folder name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateFolder(currentRelDir, folderName) { dirRefreshTick++ }
+                        showNewFolderDialog = false
+                    },
+                    enabled = folderName.isNotBlank()
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+    pendingMoveFolderFiles?.let { filesToMove ->
+        var browseRelDir by remember { mutableStateOf(if (scope is BrowserScope.Category && scope.category == FileCategory.AUDIO) "Music" else "") }
+        var folderList by remember { mutableStateOf<List<FolderItem>>(emptyList()) }
+        var refreshTick by remember { mutableIntStateOf(0) }
+        var newSubName by remember { mutableStateOf("") }
+
+        LaunchedEffect(browseRelDir, refreshTick) {
+            folderList = listDirectories(browseRelDir)
+        }
+
+        AlertDialog(
+            onDismissRequest = { pendingMoveFolderFiles = null },
+            title = { Text("Move ${filesToMove.size} item(s) to Folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Destination: /${browseRelDir.ifBlank { "Root Storage" }}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (browseRelDir.isNotBlank()) {
+                        TextButton(onClick = { browseRelDir = browseRelDir.substringBeforeLast('/', "") }) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Up a folder")
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.height(210.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(folderList, key = { it.absolutePath }) { folder ->
+                            Surface(
+                                onClick = { browseRelDir = folder.relativePath },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newSubName,
+                            onValueChange = { newSubName = it },
+                            singleLine = true,
+                            label = { Text("New folder here") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = newSubName.isNotBlank(),
+                            onClick = {
+                                val created = newSubName.trim().replace("/", "_")
+                                onCreateFolder(browseRelDir, created) {
+                                    browseRelDir = if (browseRelDir.isBlank()) created else "$browseRelDir/$created"
+                                    newSubName = ""
+                                    refreshTick++
+                                }
+                            }
+                        ) { Text("Add") }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onMoveFilesToFolder(filesToMove, browseRelDir)
+                    pendingMoveFolderFiles = null
+                }) { Text("Move Here") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMoveFolderFiles = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingBatchPlaylistTracks?.let { tracks ->
+        var newPlName by remember { mutableStateOf("") }
+        val trackIds = remember(tracks) { tracks.map { it.id } }
+        AlertDialog(
+            onDismissRequest = { pendingBatchPlaylistTracks = null },
+            title = { Text("Add ${tracks.size} song(s) to Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (uiState.playlists.isEmpty()) {
+                        Text(
+                            "No playlists yet. Create one below to add the selected tracks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.height(180.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(uiState.playlists, key = { it.id }) { pl ->
+                                Surface(
+                                    onClick = {
+                                        onAddTracksToPlaylist(pl.id, pl.name, trackIds)
+                                        onClearSelection()
+                                        pendingBatchPlaylistTracks = null
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(pl.name, style = MaterialTheme.typography.titleSmall)
+                                        Text("${pl.trackIds.size} tracks", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newPlName,
+                        onValueChange = { newPlName = it },
+                        singleLine = true,
+                        label = { Text("Or create new playlist…") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newPlName.isNotBlank(),
+                    onClick = {
+                        onCreatePlaylist(newPlName, trackIds)
+                        onClearSelection()
+                        pendingBatchPlaylistTracks = null
+                    }
+                ) { Text("Create & Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBatchPlaylistTracks = null }) { Text("Close") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BrowserGridFileCard(
+    file: ManagedFile,
+    isSelected: Boolean,
+    inSelectionMode: Boolean,
+    compactFourCol: Boolean = false,
+    isActivePlayingTrack: Boolean = false,
+    isAudioPlaying: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onEdit: () -> Unit,
+    onConvert: () -> Unit,
+    onToggleStar: () -> Unit,
+    onRename: () -> Unit,
+    onMoveSafe: () -> Unit,
+    onExportDownloads: () -> Unit,
+    onShare: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onDelete: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = modifier
+            .height(if (compactFourCol) 114.dp else 176.dp)
+            .clip(RoundedCornerShape(if (compactFourCol) 12.dp else 18.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(if (compactFourCol) 12.dp else 18.dp),
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        tonalElevation = if (isSelected) 6.dp else 2.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            RecentCardPreview(
+                file = file,
+                compactThumb = compactFourCol,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compactFourCol) 44.dp else 72.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC120D1F))
+                        )
+                    )
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(if (compactFourCol) 4.dp else 8.dp)
+            ) {
+                if (isSelected || inSelectionMode) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0x99161124),
+                        modifier = Modifier.size(if (compactFourCol) 22.dp else 28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    "Selected",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(if (compactFourCol) 16.dp else 20.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0x99161124),
+                        modifier = Modifier
+                            .size(if (compactFourCol) 24.dp else 32.dp)
+                            .clip(CircleShape)
+                            .clickable { menuExpanded = true }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                "Options",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (compactFourCol) 14.dp else 18.dp)
+                            )
+                        }
+                    }
+                    FileOverflowMenu(
+                        file = file,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onPreview = onClick,
+                        onEdit = onEdit,
+                        onConvert = onConvert,
+                        onToggleStar = onToggleStar,
+                        onRename = onRename,
+                        onMoveSafe = onMoveSafe,
+                        onExportDownloads = onExportDownloads,
+                        onShare = onShare,
+                        onOpenExternal = onOpenExternal,
+                        onDelete = onDelete,
+                        onAddToPlaylist = onAddToPlaylist
+                    )
+                }
+            }
+
+            if (isActivePlayingTrack) {
+                NowPlayingDots4x5(
+                    isPlaying = isAudioPlaying,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (compactFourCol) 6.dp else 10.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(if (compactFourCol) 5.dp else 10.dp)
+            ) {
+                Text(
+                    text = file.name,
+                    style = if (compactFourCol) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!compactFourCol) {
+                    Text(
+                        text = "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFE0D6F5),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}

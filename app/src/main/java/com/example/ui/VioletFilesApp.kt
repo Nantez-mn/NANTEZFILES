@@ -1,0 +1,1061 @@
+package com.example.ui
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.TableChart
+import com.example.media.AudioPlaybackController
+import com.example.media.AudioPlaybackState
+import com.example.ui.components.MediaFormats
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.model.FileCategory
+import com.example.model.ManagedFile
+import com.example.ui.screens.BrowserScope
+import com.example.ui.screens.ConverterHubScreen
+import com.example.ui.screens.DocumentEditorScreen
+import com.example.ui.screens.DocumentViewerHubScreen
+import com.example.ui.screens.EditorKind
+import com.example.ui.screens.FileBrowserScreen
+import com.example.ui.screens.FilePreviewScreen
+import com.example.ui.screens.FilesHomeScreen
+import com.example.ui.screens.MediaStudioHubScreen
+import com.example.ui.screens.SafeFolderScreen
+import com.example.ui.screens.TrashScreen
+import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.VioletFilesTheme
+import com.example.util.FileUtils
+import com.example.util.StoragePermissions
+import kotlinx.coroutines.launch
+
+private const val ROUTE_HOME = "home"
+private const val ROUTE_BROWSER = "browser/{scopeKey}"
+private const val ROUTE_SAFE = "safe"
+private const val ROUTE_CONVERTER = "converter"
+private const val ROUTE_MEDIA_STUDIO = "media_studio"
+private const val ROUTE_TRASH = "trash"
+private const val ROUTE_PREVIEW = "preview"
+private const val ROUTE_DOC_VIEWER = "doc_viewer"
+private const val ROUTE_EDITOR = "editor"
+
+@Composable
+fun VioletFilesApp(
+    viewModel: FilesViewModel,
+    openAudioPlayerSignal: Int = 0
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val conversionState by viewModel.conversionState.collectAsStateWithLifecycle()
+    val mediaStudioState by viewModel.mediaStudioState.collectAsStateWithLifecycle()
+    val audioState by AudioPlaybackController.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var previewTargetId by remember { mutableStateOf<String?>(null) }
+    var mediaStudioInitialCutFile by remember { mutableStateOf<ManagedFile?>(null) }
+    var editorTargetFileId by remember { mutableStateOf<String?>(null) }
+    var editorNewKind by remember { mutableStateOf<EditorKind?>(null) }
+    var editorTemplateId by remember { mutableStateOf<String?>(null) }
+    var promptedOnStartup by remember { mutableStateOf(false) }
+    var promptedRuntimeMedia by remember { mutableStateOf(false) }
+
+    // Android 11+ All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher
+    val manageAllFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onResumeCheckPermission()
+    }
+
+    // Runtime media & legacy storage permissions launcher (Android 7-16)
+    val runtimeMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.onResumeCheckPermission()
+    }
+
+    fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                manageAllFilesLauncher.launch(StoragePermissions.createAllFilesAccessIntent(context))
+            }.onFailure {
+                Toast.makeText(context, "Unable to open All Files Access settings", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            runtimeMediaLauncher.launch(StoragePermissions.runtimeMediaPermissions())
+        }
+    }
+
+    // Request MANAGE_EXTERNAL_STORAGE (or runtime media permissions on Android <11) on startup
+    LaunchedEffect(Unit) {
+        if (!promptedOnStartup && !StoragePermissions.hasAllFilesAccess(context)) {
+            promptedOnStartup = true
+            requestAllFilesAccess()
+        } else if (!StoragePermissions.hasMediaAccess(context) && !promptedRuntimeMedia) {
+            promptedRuntimeMedia = true
+            runtimeMediaLauncher.launch(StoragePermissions.runtimeMediaPermissions())
+        }
+    }
+
+    // Re-check All Files Access & Media access whenever returning from Settings or permission modal
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onResumeCheckPermission()
+                if (promptedOnStartup && !promptedRuntimeMedia && !StoragePermissions.hasMediaAccess(context)) {
+                    promptedRuntimeMedia = true
+                    runtimeMediaLauncher.launch(StoragePermissions.runtimeMediaPermissions())
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    fun openExternal(file: ManagedFile) {
+        FileUtils.openExternally(context, file).onFailure {
+            Toast.makeText(context, "No external app found to open ${file.extension.uppercase()}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun shareFile(file: ManagedFile) {
+        FileUtils.shareFile(context, file).onFailure {
+            Toast.makeText(context, "Unable to share ${file.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun navigateToPreview(file: ManagedFile) {
+        previewTargetId = file.id
+        navController.navigate(ROUTE_PREVIEW)
+    }
+
+    LaunchedEffect(openAudioPlayerSignal) {
+        if (openAudioPlayerSignal > 0) {
+            val activeAudio = AudioPlaybackController.state.value.currentFile
+            if (activeAudio != null && currentRoute != ROUTE_PREVIEW) {
+                previewTargetId = activeAudio.id
+                navController.navigate(ROUTE_PREVIEW)
+            }
+        }
+    }
+
+    LaunchedEffect(audioState.currentFile?.id, currentRoute) {
+        val activeMedia = audioState.currentFile
+        if (currentRoute == ROUTE_PREVIEW && activeMedia != null && previewTargetId != activeMedia.id) {
+            val curPreview = (uiState.files + uiState.safeFiles + conversionState.latestOutputs + listOfNotNull(mediaStudioState.latestOutput))
+                .firstOrNull { it.id == previewTargetId }
+            if (curPreview == null || MediaFormats.isAudio(curPreview) || MediaFormats.isVideo(curPreview)) {
+                previewTargetId = activeMedia.id
+            }
+        }
+    }
+
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != ROUTE_PREVIEW) {
+            AudioPlaybackController.onLeftPreviewRoute()
+        }
+    }
+
+    fun navigateToConverter(file: ManagedFile?) {
+        viewModel.selectFileForConverter(file)
+        navController.navigate(ROUTE_CONVERTER)
+    }
+
+    fun navigateToEditor(
+        file: ManagedFile? = null,
+        newKind: EditorKind? = null,
+        templateId: String? = null
+    ) {
+        editorTargetFileId = file?.id
+        editorNewKind = newKind
+        editorTemplateId = templateId
+        navController.navigate(ROUTE_EDITOR)
+    }
+
+    VioletFilesTheme(themeMode = uiState.themeMode) {
+        BackHandler(enabled = drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        }
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 24.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(20.dp)) {
+                            Text(
+                                text = "NANTEZFILES",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "File Manager, Viewer, Editors & Converter",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        NavigationDrawerItem(
+                            label = { Text("Browse Home") },
+                            icon = { Icon(Icons.Rounded.Home, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.popBackStack(ROUTE_HOME, inclusive = false)
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Universal Converter") },
+                            icon = { Icon(Icons.Rounded.SwapHoriz, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToConverter(null)
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Media & Output Studio") },
+                            icon = { Icon(Icons.Rounded.MovieCreation, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                mediaStudioInitialCutFile = null
+                                navController.navigate(ROUTE_MEDIA_STUDIO)
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Internal Storage") },
+                            icon = { Icon(Icons.Rounded.PhoneAndroid, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate("browser/INTERNAL")
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Starred") },
+                            icon = { Icon(Icons.Rounded.Star, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate("browser/STARRED")
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Folders") },
+                            icon = { Icon(Icons.Rounded.Folder, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate("browser/INTERNAL")
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_folders_item")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Trash") },
+                            badge = if (uiState.trashItems.isNotEmpty()) {
+                                { Text("${uiState.trashItems.size}") }
+                            } else null,
+                            icon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_TRASH)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_trash_item")
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                        Text(
+                            text = "Document Viewer & Editors",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Document Viewer (All Docs)") },
+                            icon = { Icon(Icons.Rounded.MenuBook, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_DOC_VIEWER)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_doc_viewer")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Document Editors Hub") },
+                            icon = { Icon(Icons.Rounded.EditNote, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, null)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_editors_hub")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Word Editor (.docx)") },
+                            icon = { Icon(Icons.Rounded.Description, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, EditorKind.WORD)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_word_editor")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("PDF Editor (.pdf)") },
+                            icon = { Icon(Icons.Rounded.PictureAsPdf, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, EditorKind.PDF)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_pdf_editor")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Excel & Sheet Editor") },
+                            icon = { Icon(Icons.Rounded.TableChart, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, EditorKind.EXCEL)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_excel_editor")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Slides Editor (.pptx)") },
+                            icon = { Icon(Icons.Rounded.Slideshow, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, EditorKind.SLIDES, "pptx_pitch")
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_slides_editor")
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("TeXmaker LaTeX (.tex)") },
+                            icon = { Icon(Icons.Rounded.Code, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToEditor(null, EditorKind.LATEX, "latex_article")
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_latex_editor")
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                        if (!uiState.hasAllFilesAccess) {
+                            NavigationDrawerItem(
+                                label = { Text("Grant All Files Access") },
+                                icon = { Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary) },
+                                selected = false,
+                                onClick = {
+                                    scope.launch { drawerState.close() }
+                                    requestAllFilesAccess()
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        }
+
+                        NavigationDrawerItem(
+                            label = { Text("Refresh Storage Index") },
+                            icon = { Icon(Icons.Rounded.Refresh, null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                viewModel.performManualScan()
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        val isBatteryUnrestricted = remember(context, uiState.lastScanTime) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                            } else true
+                        }
+                        NavigationDrawerItem(
+                            label = { Text("Allow Background Battery Run") },
+                            badge = {
+                                Text(
+                                    text = if (isBatteryUnrestricted) "Allowed" else "Restricted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isBatteryUnrestricted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            icon = { Icon(Icons.Rounded.BatteryChargingFull, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }.onFailure {
+                                        Toast.makeText(context, "Open Settings > Battery to set Unrestricted", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_battery_unrestricted")
+                        )
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
+                            Text(
+                                text = "Theme",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AppThemeMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = uiState.themeMode == mode,
+                                        onClick = { viewModel.setThemeMode(mode) },
+                                        label = { Text(mode.label) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = when (mode) {
+                                                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                                                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                                    AppThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
+                                                },
+                                                contentDescription = null
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "FileObserver & MediaStore ContentObserver sync single-item additions & deletes instantaneously.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) {
+            Scaffold(
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+            ) { outerPadding ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                NavHost(
+                    navController = navController,
+                    startDestination = ROUTE_HOME,
+                    modifier = Modifier.padding(bottom = 0.dp)
+                ) {
+                    composable(ROUTE_HOME) {
+                        FilesHomeScreen(
+                            uiState = uiState,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onSearchQueryChange = viewModel::setSearchQuery,
+                            onCycleTheme = viewModel::cycleThemeMode,
+                            onManualRescan = { viewModel.performManualScan() },
+                            onRequestAllFilesAccess = ::requestAllFilesAccess,
+                            onOpenRecentAll = { navController.navigate("browser/RECENT") },
+                            onOpenCategory = { cat -> navController.navigate("browser/${cat.name}") },
+                            onOpenStarred = { navController.navigate("browser/STARRED") },
+                            onOpenSafeFolder = { navController.navigate("browser/INTERNAL") },
+                            onOpenInternalStorage = { navController.navigate("browser/INTERNAL") },
+                            onOpenConverterHub = { navigateToConverter(null) },
+                            onOpenMediaStudio = {
+                                mediaStudioInitialCutFile = null
+                                navController.navigate(ROUTE_MEDIA_STUDIO)
+                            },
+                            onToggleSelect = viewModel::toggleSelection,
+                            onClearSelection = viewModel::clearSelection,
+                            onSelectAll = viewModel::selectAll,
+                            onDeleteFiles = viewModel::deleteFiles,
+                            onPreviewFile = ::navigateToPreview,
+                            onEditFile = { file -> navigateToEditor(file, null) },
+                            onOpenCreateHub = { navigateToEditor(null, null) },
+                            onConvertFile = ::navigateToConverter,
+                            onToggleStar = viewModel::toggleStar,
+                            onRenameFile = viewModel::renameFile,
+                            onMoveSafe = viewModel::moveToSafeFolder,
+                            onExportDownloads = viewModel::exportToDownloads,
+                            onShareFile = ::shareFile,
+                            onOpenExternal = ::openExternal,
+                            onDeleteFile = { viewModel.deleteFiles(listOf(it)) },
+                            onCreateQuickDoc = { name, body -> viewModel.createQuickDocument(name, body) },
+                            hasMiniAudioBar = audioState.currentFile != null,
+                            activeAudioId = audioState.currentFile?.id,
+                            isAudioPlaying = audioState.isPlaying
+                        )
+                    }
+
+                    composable(
+                        route = ROUTE_BROWSER,
+                        arguments = listOf(navArgument("scopeKey") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val key = backStackEntry.arguments?.getString("scopeKey") ?: "RECENT"
+                        val browserScope = when (key) {
+                            "RECENT" -> BrowserScope.RecentAll
+                            "STARRED" -> BrowserScope.Starred
+                            "INTERNAL" -> BrowserScope.InternalStorage
+                            else -> runCatching { BrowserScope.Category(FileCategory.valueOf(key)) }
+                                .getOrDefault(BrowserScope.RecentAll)
+                        }
+                        FileBrowserScreen(
+                            scope = browserScope,
+                            uiState = uiState,
+                            listDirectories = viewModel::listInternalDirectoriesAsync,
+                            onBack = {
+                                viewModel.clearSelection()
+                                navController.popBackStack()
+                            },
+                            onOpenSecretSafe = { navController.navigate(ROUTE_SAFE) },
+                            onSortChange = viewModel::setSortOption,
+                            onToggleSelect = viewModel::toggleSelection,
+                            onSelectAll = viewModel::selectAll,
+                            onClearSelection = viewModel::clearSelection,
+                            onManualRescan = { viewModel.performManualScan() },
+                            onCreateFolder = viewModel::createSubfolder,
+                            onPreviewFile = ::navigateToPreview,
+                            onEditFile = { file -> navigateToEditor(file, null) },
+                            onConvertFile = ::navigateToConverter,
+                            onBatchImagesToPdf = { imgs ->
+                                viewModel.selectBatchForConverter(imgs)
+                                navController.navigate(ROUTE_CONVERTER)
+                            },
+                            onBatchZip = { items ->
+                                viewModel.selectBatchForConverter(items)
+                                navController.navigate(ROUTE_CONVERTER)
+                            },
+                            onToggleStar = viewModel::toggleStar,
+                            onRenameFile = viewModel::renameFile,
+                            onMoveSafe = viewModel::moveToSafeFolder,
+                            onExportDownloads = viewModel::exportToDownloads,
+                            onShareFile = ::shareFile,
+                            onOpenExternal = ::openExternal,
+                            onDeleteFiles = viewModel::deleteFiles,
+                            activeAudioId = audioState.currentFile?.id,
+                            isAudioPlaying = audioState.isPlaying,
+                            onPlayAudioWithQueue = { file, queue, queueTitle ->
+                                AudioPlaybackController.playAudio(context, file, queue, queueTitle)
+                            },
+                            onCreatePlaylist = viewModel::createPlaylist,
+                            onRenamePlaylist = viewModel::renamePlaylist,
+                            onDeletePlaylist = viewModel::deletePlaylist,
+                            onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
+                            onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                            onMoveFilesToFolder = viewModel::moveFilesToFolder
+                        )
+                    }
+
+                    composable(ROUTE_SAFE) {
+                        SafeFolderScreen(
+                            uiState = uiState,
+                            onBack = { navController.popBackStack() },
+                            onSetupPin = viewModel::setupSafePin,
+                            onUnlockWithPin = viewModel::unlockSafeFolder,
+                            onLockNow = viewModel::lockSafeFolder,
+                            onPreviewFile = ::navigateToPreview,
+                            onEditFile = { file -> navigateToEditor(file, null) },
+                            onConvertFile = ::navigateToConverter,
+                            onToggleStar = viewModel::toggleStar,
+                            onRenameFile = viewModel::renameFile,
+                            onRestoreFromSafe = viewModel::removeFromSafeFolder,
+                            onExportDownloads = viewModel::exportToDownloads,
+                            onShareFile = ::shareFile,
+                            onOpenExternal = ::openExternal,
+                            onDeleteFiles = viewModel::deleteFiles
+                        )
+                    }
+
+                    composable(ROUTE_TRASH) {
+                        TrashScreen(
+                            trashItems = uiState.trashItems,
+                            onBack = { navController.popBackStack() },
+                            onRestoreItems = viewModel::restoreTrashItems,
+                            onDeletePermanently = viewModel::deleteTrashPermanently,
+                            onEmptyTrash = viewModel::emptyTrash
+                        )
+                    }
+
+                    composable(ROUTE_MEDIA_STUDIO) {
+                        MediaStudioHubScreen(
+                            filesUiState = uiState,
+                            studioState = mediaStudioState,
+                            mediaToolsEngine = viewModel.mediaToolsEngine,
+                            initialVideoForCut = mediaStudioInitialCutFile,
+                            onBack = {
+                                mediaStudioInitialCutFile = null
+                                navController.popBackStack()
+                            },
+                            onOpenDocumentConverter = { navigateToConverter(null) },
+                            onRunVideoToAudio = viewModel::runVideoToAudio,
+                            onRunAudioTrimAdvanced = viewModel::runAudioTrimAdvanced,
+                            onRunVideoTrimAdvanced = viewModel::runVideoTrimAdvanced,
+                            onRunMediaTrimOrCrop = viewModel::runMediaTrimOrCrop,
+                            onRunMediaSpeed = viewModel::runMediaSpeed,
+                            onRunVideoCompress = viewModel::runVideoCompress,
+                            onRunMediaMerge = viewModel::runMediaMerge,
+                            onRunSetRingtone = viewModel::runSetRingtone,
+                            onOpenUniversalConvertForFile = { f -> navigateToConverter(f) },
+                            onPreviewOutput = ::navigateToPreview,
+                            onShareFile = ::shareFile,
+                            onExportDownloads = viewModel::exportToDownloads,
+                            onDismissWriteSettings = viewModel::dismissWriteSettingsNotice
+                        )
+                    }
+
+                    composable(ROUTE_CONVERTER) {
+                        ConverterHubScreen(
+                            filesUiState = uiState,
+                            conversionState = conversionState,
+                            onBack = { navController.popBackStack() },
+                            onSelectSource = viewModel::selectFileForConverter,
+                            onSelectBatch = viewModel::selectBatchForConverter,
+                            onRunConversion = viewModel::runSingleConversion,
+                            onRunBatchImagesToPdf = viewModel::runBatchImagesToPdf,
+                            onRunBatchZip = viewModel::runBatchZip,
+                            onPreviewOutput = ::navigateToPreview,
+                            onOpenExternal = ::openExternal,
+                            onExportDownloads = viewModel::exportToDownloads,
+                            onShareFile = ::shareFile
+                        )
+                    }
+
+                    composable(ROUTE_DOC_VIEWER) {
+                        DocumentViewerHubScreen(
+                            uiState = uiState,
+                            onBack = { navController.popBackStack() },
+                            onOpenViewer = ::navigateToPreview,
+                            onOpenEditor = { file -> navigateToEditor(file, null) },
+                            onOpenNewEditor = { ext ->
+                                val kind = when (ext.lowercase()) {
+                                    "pdf" -> EditorKind.PDF
+                                    "docx", "doc" -> EditorKind.WORD
+                                    "xlsx", "csv", "tsv" -> EditorKind.EXCEL
+                                    "pptx", "ppt" -> EditorKind.SLIDES
+                                    "tex", "ltx" -> EditorKind.LATEX
+                                    else -> EditorKind.TEXT
+                                }
+                                navigateToEditor(null, kind)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_EDITOR) {
+                        val target = editorTargetFileId?.let { id ->
+                            (uiState.files + uiState.safeFiles + conversionState.latestOutputs)
+                                .firstOrNull { it.id == id }
+                        }
+                        DocumentEditorScreen(
+                            uiState = uiState,
+                            initialFile = target,
+                            initialNewKind = editorNewKind,
+                            initialTemplateId = editorTemplateId,
+                            fileRepository = viewModel.fileRepository,
+                            onBack = { navController.popBackStack() },
+                            onSelectFileToEdit = { file ->
+                                editorTargetFileId = file.id
+                                editorNewKind = null
+                                editorTemplateId = null
+                            },
+                            onStartNewDocument = { kind, tplId ->
+                                editorTargetFileId = null
+                                editorNewKind = kind
+                                editorTemplateId = tplId
+                            },
+                            onSwitchToHub = {
+                                editorTargetFileId = null
+                                editorNewKind = null
+                                editorTemplateId = null
+                            },
+                            onSavedFile = { savedFile, message ->
+                                viewModel.registerEditedFile(savedFile, message)
+                                editorTargetFileId = savedFile.absolutePath
+                                editorTemplateId = null
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_PREVIEW) {
+                        val allCombined = uiState.files +
+                            uiState.safeFiles +
+                            conversionState.latestOutputs +
+                            listOfNotNull(mediaStudioState.latestOutput, audioState.currentFile)
+                        val target = allCombined.firstOrNull { it.id == previewTargetId }
+                        if (target == null) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        } else {
+                            val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+                            val playlist = remember(target.id, uiState.files, uiState.safeFiles, audioState.currentFile?.id, audioState.playlist) {
+                                when {
+                                    target.isInSafeFolder -> uiState.safeFiles
+                                    MediaFormats.isAudio(target) -> {
+                                        if (audioState.currentFile?.id == target.id && audioState.playlist.isNotEmpty()) {
+                                            audioState.playlist
+                                        } else {
+                                            uiState.files.filter { MediaFormats.isAudio(it) }
+                                        }
+                                    }
+                                    MediaFormats.isVideo(target) -> {
+                                        if (audioState.isVideo && audioState.currentFile?.id == target.id && audioState.playlist.isNotEmpty()) {
+                                            audioState.playlist
+                                        } else {
+                                            uiState.files.filter { MediaFormats.isVideo(it) }
+                                        }
+                                    }
+                                    target.category == FileCategory.IMAGES || target.extension.lowercase() in imageExtensions -> {
+                                        uiState.files.filter {
+                                            it.category == FileCategory.IMAGES || it.extension.lowercase() in imageExtensions
+                                        }
+                                    }
+                                    else -> uiState.files.filter { it.category == target.category }
+                                }
+                            }
+                            FilePreviewScreen(
+                                file = target,
+                                fileRepository = viewModel.fileRepository,
+                                siblingPlaylist = playlist,
+                                onSelectSibling = { next -> previewTargetId = next.id },
+                                onBack = { navController.popBackStack() },
+                                onEdit = { f -> navigateToEditor(f, null) },
+                                onConvert = ::navigateToConverter,
+                                onQuickConvert = { f, fmt -> viewModel.runSingleConversion(f, fmt) },
+                                onSaveImageCopy = { f, b, s -> viewModel.saveAdjustedImage(f, b, s) },
+                                onOpenVideoCutter = { f ->
+                                    mediaStudioInitialCutFile = f
+                                    navController.navigate(ROUTE_MEDIA_STUDIO)
+                                },
+                                onToggleStar = viewModel::toggleStar,
+                                onExportDownloads = viewModel::exportToDownloads,
+                                onShare = ::shareFile,
+                                onOpenExternal = ::openExternal,
+                                onDeleteAndExit = { f ->
+                                    val idx = playlist.indexOfFirst { it.id == f.id }
+                                    val nextSibling = if (idx >= 0) {
+                                        playlist.getOrNull(idx + 1) ?: playlist.getOrNull(idx - 1)
+                                    } else {
+                                        playlist.firstOrNull { it.id != f.id }
+                                    }
+                                    previewTargetId = nextSibling?.id
+                                    viewModel.deleteFiles(listOf(f))
+                                    if (nextSibling == null) {
+                                        navController.popBackStack()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Persistent Background Audio Mini-Player Bar when playing/paused outside Full Player
+                val showMiniPlayer = audioState.currentFile != null && currentRoute != ROUTE_PREVIEW
+                AnimatedVisibility(
+                    visible = showMiniPlayer,
+                    enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    val activeAudio = audioState.currentFile
+                    if (activeAudio != null) {
+                        MiniAudioPlayerBar(
+                            state = audioState,
+                            onOpenPlayer = { navigateToPreview(activeAudio) },
+                            onPrevious = { AudioPlaybackController.playPrevious() },
+                            onTogglePlay = { AudioPlaybackController.togglePlayPause() },
+                            onNext = { AudioPlaybackController.playNext() },
+                            onDismiss = { AudioPlaybackController.stopAndDismiss() }
+                        )
+                    }
+                }
+
+                if (false) Spacer(Modifier.height(outerPadding.calculateBottomPadding()))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAudioPlayerBar(
+    state: AudioPlaybackState,
+    onOpenPlayer: () -> Unit,
+    onPrevious: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val progress = if (state.durationMs > 0) {
+        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onOpenPlayer)
+            .testTag("mini_audio_player_bar"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 8.dp,
+        shadowElevation = 6.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            LinearProgressIndicator(
+                progress = { progress },
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val art = state.albumArt
+                if (art != null) {
+                    Image(
+                        bitmap = art.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.colorScheme.tertiary
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.title.ifBlank { state.currentFile?.name ?: "Playing Media" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = state.artist.ifBlank {
+                            when {
+                                state.isVideo && state.isPlaying -> "Video playing · Tap to watch"
+                                state.isVideo -> "Video paused · Tap to resume"
+                                state.isPlaying -> "Playing in background · Tap for EQ"
+                                else -> "Paused · Tap to open"
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(onClick = onPrevious, modifier = Modifier.testTag("mini_player_prev")) {
+                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous track")
+                }
+                IconButton(onClick = onTogglePlay, modifier = Modifier.testTag("mini_player_toggle")) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (state.isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = onNext, modifier = Modifier.testTag("mini_player_next")) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next track")
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.testTag("mini_player_close")) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Stop background audio")
+                }
+            }
+        }
+    }
+}

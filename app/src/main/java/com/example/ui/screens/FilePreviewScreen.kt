@@ -1,0 +1,1285 @@
+package com.example.ui.screens
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Gif
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.converter.ArchiveEntryInfo
+import com.example.converter.ConversionFormat
+import com.example.converter.DocxBlock
+import com.example.converter.LatexEngine
+import com.example.converter.OoxmlBuilders
+import com.example.converter.ParsedLatexDocument
+import com.example.converter.PdfEngine
+import com.example.converter.UniversalConverterEngine
+import com.example.data.FileRepository
+import com.example.model.ManagedFile
+import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileTypeBadgeIcon
+import com.example.ui.components.InAppMediaPlayer
+import com.example.ui.components.MediaFormats
+import com.example.util.FileUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private sealed interface PreviewContent {
+    data object Loading : PreviewContent
+    data object ImagePreview : PreviewContent
+    data object AudioPlayer : PreviewContent
+    data object VideoPlayer : PreviewContent
+    data class PdfPages(val pages: List<Bitmap>) : PreviewContent
+    data class DocxBlocks(val blocks: List<DocxBlock>) : PreviewContent
+    data class PptxSlides(val slides: List<OoxmlBuilders.PptxSlide>) : PreviewContent
+    data class SpreadsheetGrid(val rows: List<List<String>>) : PreviewContent
+    data class LatexDocument(val parsed: ParsedLatexDocument, val rawSource: String) : PreviewContent
+    data class ArchiveContents(val entries: List<ArchiveEntryInfo>, val extLabel: String) : PreviewContent
+    data class TextPreview(val text: String) : PreviewContent
+    data class InfoOnly(val message: String) : PreviewContent
+}
+
+private val EDITABLE_EXTS = setOf(
+    "pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "markdown",
+    "html", "htm", "json", "xml", "log", "tex", "ltx", "bib", "cls", "sty"
+)
+
+private val ARCHIVE_EXTS = setOf("zip", "gz", "gzip", "tgz")
+private val LATEX_EXTS = setOf("tex", "ltx", "bib", "cls", "sty")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FilePreviewScreen(
+    file: ManagedFile,
+    fileRepository: FileRepository,
+    siblingPlaylist: List<ManagedFile> = emptyList(),
+    onSelectSibling: (ManagedFile) -> Unit = {},
+    onBack: () -> Unit,
+    onEdit: (ManagedFile) -> Unit,
+    onConvert: (ManagedFile) -> Unit,
+    onQuickConvert: (ManagedFile, ConversionFormat) -> Unit = { f, _ -> onConvert(f) },
+    onSaveImageCopy: (ManagedFile, Float, Float) -> Unit = { _, _, _ -> },
+    onOpenVideoCutter: (ManagedFile) -> Unit = {},
+    onToggleStar: (ManagedFile) -> Unit,
+    onExportDownloads: (ManagedFile) -> Unit,
+    onShare: (ManagedFile) -> Unit,
+    onOpenExternal: (ManagedFile) -> Unit,
+    onDeleteAndExit: (ManagedFile) -> Unit
+) {
+    val context = LocalContext.current
+    var content by remember(file.id, file.lastModified) { mutableStateOf<PreviewContent>(PreviewContent.Loading) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var menuInteractTick by remember { mutableIntStateOf(0) }
+    var isTouchingMenu by remember { mutableStateOf(false) }
+    val menuScrollState = rememberScrollState()
+
+    var photoControlsVisible by remember(file.id) { mutableStateOf(true) }
+    var photoInteractTick by remember { mutableIntStateOf(0) }
+    var isTouchingPhotoBar by remember { mutableStateOf(false) }
+    val photoBarScrollState = rememberScrollState()
+
+    BackHandler(enabled = showDeleteConfirm || menuExpanded) {
+        when {
+            showDeleteConfirm -> showDeleteConfirm = false
+            menuExpanded -> menuExpanded = false
+        }
+    }
+
+    // Image live adjustments (brightness -0.5..0.5, saturation 0..2.5)
+    var imageBrightness by remember(file.id) { mutableFloatStateOf(0f) }
+    var imageSaturation by remember(file.id) { mutableFloatStateOf(1f) }
+
+    val ext = file.extension.lowercase()
+    val canEdit = ext in EDITABLE_EXTS
+    val isImageFile = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+    val isVideoFile = MediaFormats.isVideo(file)
+    val isArchiveFile = ext in ARCHIVE_EXTS
+
+    // Auto-close top-right 3-dots panel after 3s idle; stay active while scrolling/touching and restart countdown when stopped
+    LaunchedEffect(menuExpanded, menuInteractTick, menuScrollState.isScrollInProgress, isTouchingMenu) {
+        if (menuExpanded && !menuScrollState.isScrollInProgress && !isTouchingMenu) {
+            delay(3000L)
+            menuExpanded = false
+        }
+    }
+
+    // Auto-hide photo floating navigation bar after 2.5s idle; pauses while scrolling/touching
+    LaunchedEffect(
+        isImageFile,
+        photoControlsVisible,
+        photoInteractTick,
+        photoBarScrollState.isScrollInProgress,
+        isTouchingPhotoBar
+    ) {
+        if (isImageFile &&
+            photoControlsVisible &&
+            !photoBarScrollState.isScrollInProgress &&
+            !isTouchingPhotoBar
+        ) {
+            delay(2500L)
+            photoControlsVisible = false
+        }
+    }
+
+    LaunchedEffect(file.id, file.lastModified) {
+        content = withContext(Dispatchers.IO) {
+            runCatching {
+                when {
+                    isImageFile -> PreviewContent.ImagePreview
+                    isVideoFile -> PreviewContent.VideoPlayer
+                    MediaFormats.isAudio(file) -> PreviewContent.AudioPlayer
+                    ext == "pdf" -> {
+                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        val lowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 96
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        val pages = PdfEngine.renderPdfToBitmaps(
+                            local,
+                            scale = if (lowRam) 1.0f else 1.35f,
+                            maxPages = if (lowRam) 12 else 25
+                        )
+                        if (pages.isEmpty()) PreviewContent.InfoOnly("No renderable PDF pages found.")
+                        else PreviewContent.PdfPages(pages)
+                    }
+                    ext == "docx" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.DocxBlocks(OoxmlBuilders.readDocx(local))
+                    }
+                    ext == "pptx" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.PptxSlides(OoxmlBuilders.readPptx(local))
+                    }
+                    ext == "xlsx" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.SpreadsheetGrid(OoxmlBuilders.readXlsx(local))
+                    }
+                    ext == "csv" || ext == "tsv" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        val delim = if (ext == "tsv") '\t' else ','
+                        val rows = local.bufferedReader().useLines { lines ->
+                            lines.filter { it.isNotBlank() }
+                                .take(250)
+                                .map { line -> line.split(delim).map { it.trim().removeSurrounding("\"") } }
+                                .toList()
+                        }
+                        PreviewContent.SpreadsheetGrid(rows)
+                    }
+                    ext in LATEX_EXTS -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        val raw = local.bufferedReader().use { reader ->
+                            val buf = CharArray(48_000)
+                            val count = reader.read(buf)
+                            if (count > 0) String(buf, 0, count) else ""
+                        }
+                        PreviewContent.LatexDocument(
+                            parsed = LatexEngine.parse(raw, file.name.substringBeforeLast('.')),
+                            rawSource = raw
+                        )
+                    }
+                    ext in ARCHIVE_EXTS -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        val entries = UniversalConverterEngine.inspectArchiveEntries(local)
+                        PreviewContent.ArchiveContents(entries, ext.uppercase())
+                    }
+                    ext in setOf("txt", "md", "markdown", "json", "xml", "html", "htm", "log", "svg", "rtf") -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        val text = local.bufferedReader().use { reader ->
+                            val buf = CharArray(32_000)
+                            val readCount = reader.read(buf)
+                            if (readCount > 0) String(buf, 0, readCount) else ""
+                        }
+                        PreviewContent.TextPreview(text)
+                    }
+                    else -> PreviewContent.InfoOnly("Preview not available for .${ext.ifBlank { "binary" }} files. Use the top-right 3-dots menu to convert or open externally.")
+                }
+            }.getOrElse { err ->
+                PreviewContent.InfoOnly(err.message ?: "Unable to preview this file.")
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(file.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${FileUtils.formatFileSize(file.sizeBytes)} · ${FileUtils.formatDate(file.lastModified)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                menuExpanded = !menuExpanded
+                                menuInteractTick++
+                            },
+                            modifier = Modifier.testTag("preview_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "More controls",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            when (val state = content) {
+                PreviewContent.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                PreviewContent.ImagePreview -> {
+                    val colorFilter = remember(imageBrightness, imageSaturation) {
+                        val satMatrix = ColorMatrix().apply { setToSaturation(imageSaturation) }
+                        val b = imageBrightness * 255f
+                        val brightMatrix = ColorMatrix(
+                            floatArrayOf(
+                                1f, 0f, 0f, 0f, b,
+                                0f, 1f, 0f, 0f, b,
+                                0f, 0f, 1f, 0f, b,
+                                0f, 0f, 0f, 1f, 0f
+                            )
+                        )
+                        satMatrix.timesAssign(brightMatrix)
+                        ColorFilter.colorMatrix(satMatrix)
+                    }
+                    val currentPhotoIdx = remember(file.id, siblingPlaylist) {
+                        siblingPlaylist.indexOfFirst { it.id == file.id }
+                    }
+                    val hasPrevPhoto = currentPhotoIdx > 0
+                    val hasNextPhoto = currentPhotoIdx in 0 until siblingPlaylist.lastIndex
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .pointerInput(file.id, siblingPlaylist) {
+                                val touchSlop = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    var accumDx = 0f
+                                    var accumDy = 0f
+                                    var moved = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (!moved && !change.isConsumed) {
+                                                photoControlsVisible = !photoControlsVisible
+                                                if (photoControlsVisible) photoInteractTick++
+                                            } else if (abs(accumDx) > abs(accumDy)) {
+                                                if (accumDx < -widthPx * 0.14f && hasNextPhoto) {
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                } else if (accumDx > widthPx * 0.14f && hasPrevPhoto) {
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                }
+                                            }
+                                            break
+                                        }
+                                        val delta = change.positionChange()
+                                        accumDx += delta.x
+                                        accumDy += delta.y
+                                        if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
+                                            moved = true
+                                        }
+                                        if (moved && abs(accumDx) > abs(accumDy) * 1.2f) {
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(FileUtils.bestReadableUri(file))
+                                .size(1080)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = file.name,
+                            contentScale = ContentScale.Fit,
+                            colorFilter = colorFilter,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(12.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                        )
+
+                        AnimatedVisibility(
+                            visible = photoControlsVisible,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 16.dp, vertical = 18.dp)
+                                .pointerInput(photoControlsVisible) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        isTouchingPhotoBar = true
+                                        photoInteractTick++
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            if (ev.changes.none { it.pressed }) {
+                                                isTouchingPhotoBar = false
+                                                photoInteractTick++
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                .testTag("floating_photo_controls")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = Color(0xCC161124),
+                                contentColor = Color.White,
+                                tonalElevation = 6.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .horizontalScroll(photoBarScrollState)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconButton(
+                                        enabled = hasPrevPhoto,
+                                        onClick = {
+                                            photoInteractTick++
+                                            if (hasPrevPhoto) onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                        },
+                                        modifier = Modifier.testTag("photo_prev_button")
+                                    ) {
+                                        Icon(Icons.Rounded.SkipPrevious, "Previous photo")
+                                    }
+
+                                    if (siblingPlaylist.size > 1 && currentPhotoIdx >= 0) {
+                                        Text(
+                                            text = "${currentPhotoIdx + 1} / ${siblingPlaylist.size}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.85f)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            photoInteractTick++
+                                            onToggleStar(file)
+                                        },
+                                        modifier = Modifier.testTag("floating_love_star_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = if (file.isStarred) "Remove from Starred" else "Add to Starred",
+                                            tint = if (file.isStarred) Color.White else Color(0xFF3B82F6),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        enabled = hasNextPhoto,
+                                        onClick = {
+                                            photoInteractTick++
+                                            if (hasNextPhoto) onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                        },
+                                        modifier = Modifier.testTag("photo_next_button")
+                                    ) {
+                                        Icon(Icons.Rounded.SkipNext, "Next photo")
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            photoInteractTick++
+                                            onShare(file)
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Share, "Share photo")
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            photoInteractTick++
+                                            showDeleteConfirm = true
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, "Delete photo", tint = Color(0xFFFF8A80))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                PreviewContent.AudioPlayer, PreviewContent.VideoPlayer -> {
+                    val isVid = state is PreviewContent.VideoPlayer
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        InAppMediaPlayer(
+                            file = file,
+                            isVideo = isVid,
+                            playlist = siblingPlaylist,
+                            onSelectTrack = onSelectSibling,
+                            onConvert = { onConvert(file) },
+                            onOpenExternal = { onOpenExternal(file) },
+                            onToggleStar = { onToggleStar(file) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                is PreviewContent.PptxSlides -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(state.slides) { idx, slide ->
+                            val accent = runCatching {
+                                Color(android.graphics.Color.parseColor("#${slide.accentHex}"))
+                            }.getOrDefault(MaterialTheme.colorScheme.primary)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f),
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White,
+                                shadowElevation = 3.dp
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .background(accent)
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = slide.title,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = accent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (slide.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = slide.subtitle,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = Color(0xFF5D5475)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        slide.bullets.forEach { bullet ->
+                                            Text(
+                                                text = "•  $bullet",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color(0xFF211C2E)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Slide ${idx + 1} / ${state.slides.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF7D7496),
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                is PreviewContent.PdfPages -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(state.pages) { idx, bmp ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                tonalElevation = 2.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Column {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Page ${idx + 1}",
+                                        contentScale = ContentScale.FillWidth,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = "Page ${idx + 1} of ${state.pages.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                is PreviewContent.SpreadsheetGrid -> {
+                    val hScroll = rememberScrollState()
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            val maxCols = state.rows.maxOfOrNull { it.size } ?: 0
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .horizontalScroll(hScroll)
+                                        .padding(8.dp)
+                                ) {
+                                    state.rows.forEachIndexed { rIdx, row ->
+                                        Row {
+                                            for (cIdx in 0 until maxCols) {
+                                                val cellVal = row.getOrNull(cIdx) ?: ""
+                                                val isHeader = rIdx == 0
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(128.dp)
+                                                        .border(
+                                                            0.5.dp,
+                                                            MaterialTheme.colorScheme.outlineVariant
+                                                        )
+                                                        .background(
+                                                            if (isHeader) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                                            else if (rIdx % 2 == 0) MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.4f)
+                                                            else MaterialTheme.colorScheme.surfaceContainerLow
+                                                        )
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = cellVal,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (isHeader) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                is PreviewContent.DocxBlocks -> {
+                    DocxBlocksLazyList(
+                        blocks = state.blocks,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    )
+                }
+                is PreviewContent.LatexDocument -> {
+                    var showRaw by remember(file.id) { mutableStateOf(false) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = !showRaw,
+                                onClick = { showRaw = false },
+                                label = { Text("Rendered") }
+                            )
+                            FilterChip(
+                                selected = showRaw,
+                                onClick = { showRaw = true },
+                                label = { Text("LaTeX Source") }
+                            )
+                            Spacer(Modifier.weight(1f))
+                            FilterChip(
+                                selected = false,
+                                onClick = { onEdit(file) },
+                                label = { Text("Edit in TeXmaker") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                        if (showRaw) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp)
+                            ) {
+                                item {
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ) {
+                                        Text(
+                                            text = state.rawSource,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                            modifier = Modifier.padding(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            DocxBlocksLazyList(
+                                blocks = state.parsed.blocks,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+                is PreviewContent.ArchiveContents -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.FolderZip,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "${state.extLabel} Archive · ${state.entries.size} item(s)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            "Inspect entries below or extract all files",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onQuickConvert(file, ConversionFormat.UNZIP) },
+                                        modifier = Modifier.testTag("archive_unzip_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Unarchive, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Unzip")
+                                    }
+                                }
+                            }
+                        }
+                        if (state.entries.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "Archive is empty.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            items(state.entries) { entry ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (entry.isDirectory) "Folder" else FileUtils.formatFileSize(entry.sizeBytes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                is PreviewContent.TextPreview -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Text(
+                                    text = state.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                is PreviewContent.InfoOnly -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        FileTypeBadgeIcon(file = file, size = 76.dp)
+                        Spacer(Modifier.height(16.dp))
+                        Text(file.name, style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            state.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Scrim & Floating Unified Top-Right 3-Dots Control Panel (3s auto-close + small X button)
+        if (menuExpanded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.25f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { menuExpanded = false }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = menuExpanded,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 54.dp, end = 12.dp)
+                .testTag("preview_more_panel")
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 8.dp,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .widthIn(min = 250.dp, max = 304.dp)
+                    .heightIn(max = 520.dp)
+                    .pointerInput(menuExpanded) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            isTouchingMenu = true
+                            menuInteractTick++
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.none { it.pressed }) {
+                                    isTouchingMenu = false
+                                    menuInteractTick++
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { menuInteractTick++ }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(menuScrollState)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Controls & Export",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        IconButton(
+                            onClick = { menuExpanded = false },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("preview_menu_close")
+                        ) {
+                            Icon(Icons.Rounded.Close, "Close menu", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    if (isImageFile) {
+                        PreviewMenuActionRow(
+                            icon = Icons.AutoMirrored.Rounded.ExitToApp,
+                            label = "Exit Image",
+                            onClick = {
+                                menuExpanded = false
+                                onBack()
+                            }
+                        )
+                        Text(
+                            text = "Brightness (${(imageBrightness * 100).roundToInt()}%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = imageBrightness,
+                            onValueChange = {
+                                imageBrightness = it
+                                menuInteractTick++
+                            },
+                            valueRange = -0.5f..0.5f,
+                            modifier = Modifier.testTag("image_brightness_slider")
+                        )
+                        Text(
+                            text = "Saturation (${(imageSaturation * 100).roundToInt()}%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = imageSaturation,
+                            onValueChange = {
+                                imageSaturation = it
+                                menuInteractTick++
+                            },
+                            valueRange = 0f..2.5f,
+                            modifier = Modifier.testTag("image_saturation_slider")
+                        )
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Save,
+                            label = "Save Adjusted Copy",
+                            onClick = {
+                                menuExpanded = false
+                                onSaveImageCopy(file, imageBrightness, imageSaturation)
+                            }
+                        )
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = "Convert to Sticker (.webp)",
+                            onClick = {
+                                menuExpanded = false
+                                onQuickConvert(file, ConversionFormat.STICKER_WEBP)
+                            }
+                        )
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Gif,
+                            label = "Convert to GIF (.gif)",
+                            onClick = {
+                                menuExpanded = false
+                                onQuickConvert(file, ConversionFormat.GIF)
+                            }
+                        )
+                        HorizontalDivider()
+                    }
+
+                    if (isVideoFile) {
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.AutoFixHigh,
+                            label = "Convert to Sticker (.webp)",
+                            onClick = {
+                                menuExpanded = false
+                                onQuickConvert(file, ConversionFormat.STICKER_WEBP)
+                            }
+                        )
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Gif,
+                            label = "Convert to GIF (.gif)",
+                            onClick = {
+                                menuExpanded = false
+                                onQuickConvert(file, ConversionFormat.GIF)
+                            }
+                        )
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.ContentCut,
+                            label = "Video Cutter / Audio Tool",
+                            onClick = {
+                                menuExpanded = false
+                                onOpenVideoCutter(file)
+                            }
+                        )
+                        HorizontalDivider()
+                    }
+
+                    if (isArchiveFile) {
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Unarchive,
+                            label = "Unzip / Extract All",
+                            onClick = {
+                                menuExpanded = false
+                                onQuickConvert(file, ConversionFormat.UNZIP)
+                            }
+                        )
+                    }
+
+                    if (canEdit) {
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Edit,
+                            label = if (ext in LATEX_EXTS) "Edit in TeXmaker" else "Edit Document",
+                            onClick = {
+                                menuExpanded = false
+                                onEdit(file)
+                            }
+                        )
+                    }
+
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.SwapHoriz,
+                        label = "Convert Format…",
+                        onClick = {
+                            menuExpanded = false
+                            onConvert(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.Download,
+                        label = "Save to Downloads",
+                        onClick = {
+                            menuExpanded = false
+                            onExportDownloads(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.Share,
+                        label = "Share",
+                        onClick = {
+                            menuExpanded = false
+                            onShare(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.OpenInNew,
+                        label = "Open with External App",
+                        onClick = {
+                            menuExpanded = false
+                            onOpenExternal(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = if (file.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                        label = if (file.isStarred) "Remove from Starred" else "Add to Starred",
+                        onClick = {
+                            menuExpanded = false
+                            onToggleStar(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.Delete,
+                        label = "Move to Trash (48h)",
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            menuExpanded = false
+                            showDeleteConfirm = true
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        DeleteConfirmDialog(
+            files = listOf(file),
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteAndExit(file)
+            },
+            onDismiss = { showDeleteConfirm = false }
+        )
+    }
+}
+
+@Composable
+private fun PreviewMenuActionRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, null, tint = if (tint == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.primary else tint, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DocxBlocksLazyList(
+    blocks: List<DocxBlock>,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        items(blocks) { block ->
+            when (block) {
+                is DocxBlock.Heading -> {
+                    Text(
+                        text = block.text,
+                        style = when (block.level) {
+                            1 -> MaterialTheme.typography.headlineSmall
+                            2 -> MaterialTheme.typography.titleLarge
+                            else -> MaterialTheme.typography.titleMedium
+                        },
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                is DocxBlock.Paragraph -> {
+                    val annotated = buildAnnotatedString {
+                        if (block.isBullet) append("•  ")
+                        block.runs.forEach { run ->
+                            withStyle(
+                                SpanStyle(
+                                    fontWeight = if (run.bold) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
+                                    textDecoration = if (run.underline) TextDecoration.Underline else TextDecoration.None,
+                                    fontFamily = if (run.isCode) FontFamily.Monospace else null
+                                )
+                            ) {
+                                append(run.text)
+                            }
+                        }
+                    }
+                    Text(annotated, style = MaterialTheme.typography.bodyLarge)
+                }
+                is DocxBlock.Table -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            block.rows.forEachIndexed { rIdx, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    row.forEach { cell ->
+                                        Text(
+                                            text = cell,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (rIdx == 0) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                if (rIdx < block.rows.lastIndex) HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+                is DocxBlock.EmbeddedImage -> {
+                    val bmp = remember(block.bytes) {
+                        BitmapFactory.decodeByteArray(block.bytes, 0, block.bytes.size)
+                    }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Embedded image",
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    }
+                }
+                DocxBlock.PageBreak -> HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            }
+        }
+    }
+}
