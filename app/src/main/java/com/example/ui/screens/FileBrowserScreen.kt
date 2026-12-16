@@ -264,12 +264,12 @@ fun FileBrowserScreen(
                 else -> baseFiles.filter { it.parentFolder.equals(selectedVideoCategory, ignoreCase = true) }
             }
         }
-        val q = browserQuery.trim().lowercase()
+        val q = browserQuery.trim()
         if (q.isEmpty()) byVideoCategory else {
             byVideoCategory.filter {
-                it.name.lowercase().contains(q) ||
-                    it.parentFolder.lowercase().contains(q) ||
-                    it.extension.lowercase().contains(q)
+                it.name.contains(q, ignoreCase = true) ||
+                    it.parentFolder.contains(q, ignoreCase = true) ||
+                    it.extension.contains(q, ignoreCase = true)
             }
         }
     }
@@ -332,9 +332,20 @@ fun FileBrowserScreen(
     }
 
     val selectedFiles = remember(displayedFiles, uiState.selectedIds) {
-        displayedFiles.filter { uiState.selectedIds.contains(it.id) }
+        if (uiState.selectedIds.isEmpty()) emptyList()
+        else displayedFiles.filter { uiState.selectedIds.contains(it.id) }
     }
     val inSelectionMode = selectedFiles.isNotEmpty()
+    val audioMap = remember(baseFiles, isAudioCategoryScreen) {
+        if (isAudioCategoryScreen) baseFiles.associateBy { it.id } else emptyMap()
+    }
+    val gridColumns = if (isVideoCategoryScreen || isImageCategoryScreen) 4 else 2
+    val chunkedGridRows = remember(displayedFiles, isGridView, gridColumns) {
+        if (isGridView) displayedFiles.chunked(gridColumns) else emptyList()
+    }
+    val currentAudioQueue = remember(displayedFiles, isAudioCategoryScreen) {
+        if (isAudioCategoryScreen) displayedFiles else displayedFiles.filter { MediaFormats.isAudio(it) }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -359,7 +370,9 @@ fun FileBrowserScreen(
                         IconButton(onClick = { onSelectAll(displayedFiles) }) {
                             Icon(Icons.Rounded.SelectAll, "Select all")
                         }
-                        val selectedAudio = selectedFiles.filter { MediaFormats.isAudio(it) }
+                        val selectedAudio = remember(selectedFiles) {
+                            selectedFiles.filter { MediaFormats.isAudio(it) }
+                        }
                         if (selectedAudio.isNotEmpty()) {
                             IconButton(
                                 onClick = { pendingBatchPlaylistTracks = selectedAudio },
@@ -694,9 +707,10 @@ fun FileBrowserScreen(
                             }
                         }
                     } else {
-                        val audioMap = baseFiles.associateBy { it.id }
                         items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
-                            val resolvedTracks = playlist.trackIds.mapNotNull { audioMap[it] }
+                            val resolvedTracks = remember(playlist.trackIds, audioMap) {
+                                playlist.trackIds.mapNotNull { audioMap[it] }
+                            }
                             var plMenuExpanded by remember { mutableStateOf(false) }
                             Surface(
                                 modifier = Modifier
@@ -762,7 +776,6 @@ fun FileBrowserScreen(
                         }
                     }
                 } else {
-                    val audioMap = baseFiles.associateBy { it.id }
                     val playlistTracks = openedPlaylist.trackIds.mapNotNull { audioMap[it] }
                     item {
                         Surface(
@@ -890,9 +903,7 @@ fun FileBrowserScreen(
                     }
                 }
             } else if (isGridView) {
-                val gridColumns = if (isVideoCategoryScreen || isImageCategoryScreen) 4 else 2
-                val rows = displayedFiles.chunked(gridColumns)
-                items(rows, key = { row -> row.joinToString("|") { it.id } }) { rowFiles ->
+                items(chunkedGridRows, key = { row -> row.joinToString("|") { it.id } }) { rowFiles ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(if (gridColumns == 4) 6.dp else 10.dp)
@@ -911,16 +922,14 @@ fun FileBrowserScreen(
                                     if (inSelectionMode) {
                                         onToggleSelect(file.id)
                                     } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                        val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
-                                        onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                        onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
                                     } else {
                                         onPreviewFile(file)
                                     }
                                 },
                                 onPreview = {
                                     if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                        val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
-                                        onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                        onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
                                     }
                                     onPreviewFile(file)
                                 },
@@ -960,8 +969,7 @@ fun FileBrowserScreen(
                             if (inSelectionMode) {
                                 onToggleSelect(file.id)
                             } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
-                                onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
                             } else {
                                 onPreviewFile(file)
                             }
@@ -969,8 +977,7 @@ fun FileBrowserScreen(
                         onLongClick = { onToggleSelect(file.id) },
                         onPreview = {
                             if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
-                                onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
                             }
                             onPreviewFile(file)
                         },

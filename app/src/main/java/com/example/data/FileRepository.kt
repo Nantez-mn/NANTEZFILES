@@ -1286,11 +1286,12 @@ class FileRepository(
             MediaStore.MediaColumns.DATE_MODIFIED
         )
 
+        val selection = "${MediaStore.MediaColumns.SIZE} > 0"
         val cursor = try {
             context.contentResolver.query(
                 collectionUri,
                 fullProjection,
-                null,
+                selection,
                 null,
                 "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
             )
@@ -1341,7 +1342,7 @@ class FileRepository(
                     val modSec = if (modCol >= 0) c.getLong(modCol) else 0L
                     val rawMime = if (mimeCol >= 0) c.getString(mimeCol) else null
 
-                    // Verify disk file whenever size is unknown/zero or MediaStore.Files might return a directory
+                    // Only stat disk if fixedCategory == null (MediaStore.Files can include dirs) or size is missing
                     var fileOnDisk: File? = null
                     if ((fixedCategory == null || rawSize <= 0L) && normalizedPath.isNotBlank()) {
                         fileOnDisk = File(normalizedPath)

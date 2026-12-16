@@ -100,6 +100,7 @@ object FileUtils {
             "mid", "midi" -> "audio/midi"
             "zip" -> "application/zip"
             "gz", "gzip", "tgz" -> "application/gzip"
+            "apk" -> "application/vnd.android.package-archive"
             "tex", "ltx", "bib", "cls", "sty" -> "application/x-tex"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: fallback
@@ -160,13 +161,22 @@ object FileUtils {
 
     fun openExternally(context: Context, file: ManagedFile): Result<Unit> = runCatching {
         val uri = resolveSharableUri(context, file)
+        val effectiveMime = if (getExtension(file.name) == "apk") {
+            "application/vnd.android.package-archive"
+        } else {
+            file.mimeType.ifBlank { inferMimeType(file.name) }
+        }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, file.mimeType)
+            setDataAndType(uri, effectiveMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(intent, "Open ${file.name}").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        if (effectiveMime == "application/vnd.android.package-archive") {
+            context.startActivity(intent)
+        } else {
+            context.startActivity(Intent.createChooser(intent, "Open ${file.name}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }
     }
 
     fun shareFile(context: Context, file: ManagedFile): Result<Unit> = runCatching {

@@ -313,6 +313,7 @@ fun FilePreviewScreen(
                         }
                         PreviewContent.TextPreview(text)
                     }
+                    ext == "apk" -> PreviewContent.InfoOnly("Android Application Package (.apk). Tap Install / Update below to update or install without losing existing app data.")
                     else -> PreviewContent.InfoOnly("Preview not available for .${ext.ifBlank { "binary" }} files. Use the top-right 3-dots menu to convert or open externally.")
                 }
             }.getOrElse { err ->
@@ -962,6 +963,17 @@ fun FilePreviewScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (ext == "apk") {
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = { onOpenExternal(file) },
+                                modifier = Modifier.testTag("install_apk_button")
+                            ) {
+                                Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Install / Update App")
+                            }
+                        }
                     }
                 }
             }

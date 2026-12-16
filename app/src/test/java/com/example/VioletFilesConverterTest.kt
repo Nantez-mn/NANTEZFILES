@@ -421,6 +421,8 @@ class VioletFilesConverterTest {
 
         val restoredMode = runCatching { com.example.media.PlaybackPlayMode.valueOf("SHUFFLE") }.getOrNull()
         assertEquals(com.example.media.PlaybackPlayMode.SHUFFLE, restoredMode)
+
+        assertEquals("application/vnd.android.package-archive", FileUtils.inferMimeType("nantezfiles_update.apk"))
     }
 }
 

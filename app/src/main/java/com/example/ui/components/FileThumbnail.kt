@@ -71,6 +71,7 @@ import com.example.ui.theme.AccentSheet
 import com.example.ui.theme.AccentVideo
 import com.example.util.FileUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -359,8 +360,15 @@ fun trimThumbnailCaches(level: Int) {
     }
 }
 
+@Volatile
+private var thumbDirReady = false
+
 private fun diskThumbFile(context: Context, cacheKey: String): File {
-    val dir = File(context.cacheDir, "vthumbs").apply { if (!exists()) mkdirs() }
+    val dir = File(context.cacheDir, "vthumbs")
+    if (!thumbDirReady) {
+        if (!dir.exists()) dir.mkdirs()
+        thumbDirReady = true
+    }
     val h1 = cacheKey.hashCode().toUInt().toString(16)
     val h2 = cacheKey.length.toString(16)
     return File(dir, "vt_${h1}_${h2}.jpg")
@@ -425,6 +433,7 @@ suspend fun loadVideoCoverThumbnail(
     }
 
     thumbSemaphore.withPermit {
+        coroutineContext.ensureActive()
         if (forFullscreen) {
             fullVideoCoverCache.get(cacheKey)?.let { return@withPermit it }
         } else {
@@ -600,5 +609,5 @@ private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VID
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
-private val thumbSemaphore = Semaphore(3)
+private val thumbSemaphore = Semaphore(4)
 

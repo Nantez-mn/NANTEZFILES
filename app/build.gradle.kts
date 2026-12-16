@@ -16,8 +16,9 @@ android {
     applicationId = "com.aistudio.violetfiles.qmtxpk"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciBuildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+    versionCode = 2 + ciBuildNumber
+    versionName = if (ciBuildNumber > 0) "1.1.$ciBuildNumber" else "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
