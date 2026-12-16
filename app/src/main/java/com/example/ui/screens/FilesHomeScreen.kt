@@ -32,9 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
@@ -90,8 +92,10 @@ import com.example.model.FileCategory
 import com.example.model.ManagedFile
 import com.example.ui.FilesUiState
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.FileOverflowMenu
 import com.example.ui.components.ManagedFileRow
+import com.example.ui.components.MediaFormats
 import com.example.ui.components.RecentCardPreview
 import com.example.ui.components.RenameFileDialog
 import com.example.ui.theme.AppThemeMode
@@ -130,10 +134,16 @@ fun FilesHomeScreen(
     onCreateQuickDoc: (String, String) -> Unit,
     hasMiniAudioBar: Boolean = false,
     activeAudioId: String? = null,
-    isAudioPlaying: Boolean = false
+    isAudioPlaying: Boolean = false,
+    onPlayAudio: (ManagedFile, List<ManagedFile>) -> Unit = { file, _ -> onPreviewFile(file) },
+    onCopyTo: (ManagedFile) -> Unit = {},
+    onMoveTo: (ManagedFile) -> Unit = {},
+    onBatchCopyTo: (List<ManagedFile>) -> Unit = {},
+    onBatchMoveTo: (List<ManagedFile>) -> Unit = {}
 ) {
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
+    var infoTargetFile by remember { mutableStateOf<ManagedFile?>(null) }
     var showCollectionsMenu by remember { mutableStateOf(false) }
 
     BackHandler(
@@ -257,6 +267,12 @@ fun FilesHomeScreen(
                                     IconButton(onClick = { onSelectAll(uiState.files) }) {
                                         Icon(Icons.Rounded.SelectAll, "Select all")
                                     }
+                                    IconButton(onClick = { onBatchCopyTo(selectedSearchFiles) }) {
+                                        Icon(Icons.Rounded.ContentCopy, "Copy to folder")
+                                    }
+                                    IconButton(onClick = { onBatchMoveTo(selectedSearchFiles) }) {
+                                        Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move to folder")
+                                    }
                                     IconButton(onClick = { pendingDeleteList = selectedSearchFiles }) {
                                         Icon(Icons.Rounded.Delete, "Move to Trash", tint = MaterialTheme.colorScheme.error)
                                     }
@@ -286,10 +302,23 @@ fun FilesHomeScreen(
                                 isActivePlayingTrack = file.id == activeAudioId,
                                 isAudioPlaying = isAudioPlaying,
                                 onClick = {
-                                    if (inSearchSelection) onToggleSelect(file.id) else onPreviewFile(file)
+                                    if (inSearchSelection) {
+                                        onToggleSelect(file.id)
+                                    } else if (MediaFormats.isAudio(file)) {
+                                        val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
+                                        onPlayAudio(file, audioQueue)
+                                    } else {
+                                        onPreviewFile(file)
+                                    }
                                 },
                                 onLongClick = { onToggleSelect(file.id) },
-                                onPreview = { onPreviewFile(file) },
+                                onPreview = {
+                                    if (MediaFormats.isAudio(file)) {
+                                        val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
+                                        onPlayAudio(file, audioQueue)
+                                    }
+                                    onPreviewFile(file)
+                                },
                                 onEdit = { onEditFile(file) },
                                 onConvert = { onConvertFile(file) },
                                 onToggleStar = { onToggleStar(file) },
@@ -298,7 +327,10 @@ fun FilesHomeScreen(
                                 onExportDownloads = { onExportDownloads(file) },
                                 onShare = { onShareFile(file) },
                                 onOpenExternal = { onOpenExternal(file) },
-                                onDelete = { pendingDeleteList = listOf(file) }
+                                onDelete = { pendingDeleteList = listOf(file) },
+                                onCopyTo = { onCopyTo(file) },
+                                onMoveTo = { onMoveTo(file) },
+                                onFileInfo = { infoTargetFile = file }
                             )
                         }
                     }
@@ -391,7 +423,21 @@ fun FilesHomeScreen(
                                     items(uiState.recentFiles, key = { it.id }) { file ->
                                         RecentFileCard(
                                             file = file,
-                                            onClick = { onPreviewFile(file) },
+                                            onClick = {
+                                                if (MediaFormats.isAudio(file)) {
+                                                    val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
+                                                    onPlayAudio(file, audioQueue)
+                                                } else {
+                                                    onPreviewFile(file)
+                                                }
+                                            },
+                                            onPreview = {
+                                                if (MediaFormats.isAudio(file)) {
+                                                    val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
+                                                    onPlayAudio(file, audioQueue)
+                                                }
+                                                onPreviewFile(file)
+                                            },
                                             onEdit = { onEditFile(file) },
                                             onConvert = { onConvertFile(file) },
                                             onToggleStar = { onToggleStar(file) },
@@ -400,7 +446,10 @@ fun FilesHomeScreen(
                                             onExportDownloads = { onExportDownloads(file) },
                                             onShare = { onShareFile(file) },
                                             onOpenExternal = { onOpenExternal(file) },
-                                            onDelete = { pendingDeleteList = listOf(file) }
+                                            onDelete = { pendingDeleteList = listOf(file) },
+                                            onCopyTo = { onCopyTo(file) },
+                                            onMoveTo = { onMoveTo(file) },
+                                            onFileInfo = { infoTargetFile = file }
                                         )
                                     }
                                 }
@@ -577,6 +626,13 @@ fun FilesHomeScreen(
             onDismiss = { pendingRename = null }
         )
     }
+
+    infoTargetFile?.let { target ->
+        FileInfoDialog(
+            file = target,
+            onDismiss = { infoTargetFile = null }
+        )
+    }
 }
 
 @Composable
@@ -695,6 +751,7 @@ private fun TopSearchPillBar(
 private fun RecentFileCard(
     file: ManagedFile,
     onClick: () -> Unit,
+    onPreview: () -> Unit,
     onEdit: () -> Unit,
     onConvert: () -> Unit,
     onToggleStar: () -> Unit,
@@ -703,7 +760,10 @@ private fun RecentFileCard(
     onExportDownloads: () -> Unit,
     onShare: () -> Unit,
     onOpenExternal: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onCopyTo: () -> Unit,
+    onMoveTo: () -> Unit,
+    onFileInfo: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -758,7 +818,7 @@ private fun RecentFileCard(
                     file = file,
                     expanded = menuExpanded,
                     onDismiss = { menuExpanded = false },
-                    onPreview = onClick,
+                    onPreview = onPreview,
                     onEdit = onEdit,
                     onConvert = onConvert,
                     onToggleStar = onToggleStar,
@@ -767,7 +827,10 @@ private fun RecentFileCard(
                     onExportDownloads = onExportDownloads,
                     onShare = onShare,
                     onOpenExternal = onOpenExternal,
-                    onDelete = onDelete
+                    onDelete = onDelete,
+                    onCopyTo = onCopyTo,
+                    onMoveTo = onMoveTo,
+                    onFileInfo = onFileInfo
                 )
             }
 

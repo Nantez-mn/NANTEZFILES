@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.ManagedFile
 import com.example.ui.FilesUiState
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.ManagedFileRow
 import com.example.ui.components.RenameFileDialog
 import kotlinx.coroutines.launch
@@ -69,7 +70,9 @@ fun SafeFolderScreen(
     onExportDownloads: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
     onOpenExternal: (ManagedFile) -> Unit,
-    onDeleteFiles: (List<ManagedFile>) -> Unit
+    onDeleteFiles: (List<ManagedFile>) -> Unit,
+    onCopyTo: (ManagedFile) -> Unit = {},
+    onMoveTo: (ManagedFile) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var pinInput by remember { mutableStateOf("") }
@@ -77,6 +80,7 @@ fun SafeFolderScreen(
     var pinError by remember { mutableStateOf<String?>(null) }
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
+    var infoTargetFile by remember { mutableStateOf<ManagedFile?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val selectedFiles = remember(uiState.safeFiles, selectedIds) {
@@ -334,7 +338,10 @@ fun SafeFolderScreen(
                             onExportDownloads = { onExportDownloads(file) },
                             onShare = { onShareFile(file) },
                             onOpenExternal = { onOpenExternal(file) },
-                            onDelete = { pendingDeleteList = listOf(file) }
+                            onDelete = { pendingDeleteList = listOf(file) },
+                            onCopyTo = { onCopyTo(file) },
+                            onMoveTo = { onMoveTo(file) },
+                            onFileInfo = { infoTargetFile = file }
                         )
                     }
                 }
@@ -359,6 +366,13 @@ fun SafeFolderScreen(
             file = target,
             onConfirm = { onRenameFile(target, it) },
             onDismiss = { pendingRename = null }
+        )
+    }
+
+    infoTargetFile?.let { target ->
+        FileInfoDialog(
+            file = target,
+            onDismiss = { infoTargetFile = null }
         )
     }
 }

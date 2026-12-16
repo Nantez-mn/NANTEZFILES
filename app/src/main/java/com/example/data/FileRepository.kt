@@ -159,6 +159,17 @@ class FileRepository(
         cachedFileDao.getNonSafeCount()
     }
 
+    data class TransferResult(
+        val transferredCount: Int,
+        val alreadyInTargetCount: Int,
+        val failedCount: Int,
+        val targetLabel: String
+    )
+
+    suspend fun purgeZeroByteCachedFiles() = withContext(Dispatchers.IO) {
+        cachedFileDao.deleteZeroByteFiles()
+    }
+
     /**
      * Background automatic scan:
      * 1. Queries MediaStore API across primary & removable volumes for Images, Videos, Audio, Downloads & Files.
@@ -168,6 +179,7 @@ class FileRepository(
      */
     suspend fun performBackgroundScan(): Int = withContext(Dispatchers.IO) {
         prefsRepository.markScanStarted(System.currentTimeMillis())
+        cachedFileDao.deleteZeroByteFiles()
         val primaryRootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         val starredRows = cachedFileDao.getStarredKeys()
         val starredIds = HashSet<String>(starredRows.size * 2 + 8).apply {
@@ -544,7 +556,7 @@ class FileRepository(
      * Indexes ONLY that single item with zero full rescan.
      */
     suspend fun upsertSingleFileFromPath(file: File) = withContext(Dispatchers.IO) {
-        if (!file.exists() || !file.isFile || !file.canRead()) return@withContext
+        if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) return@withContext
         if (isIgnoredSystemPath(file.absolutePath)) return@withContext
 
         val existing = cachedFileDao.getById(file.absolutePath)
@@ -610,7 +622,7 @@ class FileRepository(
                     }
                     val diskFile = if (dataPath.isNotBlank()) File(dataPath) else null
                     val notDirectory = diskFile == null || !diskFile.isDirectory
-                    if (realSize >= 0L && notDirectory && (dataPath.isBlank() || !isIgnoredSystemPath(dataPath))) {
+                    if (realSize > 0L && notDirectory && (dataPath.isBlank() || !isIgnoredSystemPath(dataPath))) {
                         val canonicalId = dataPath.ifBlank { uriStr }
                         val existing = cachedFileDao.getById(canonicalId)
                         val ext = FileUtils.getExtension(name)
@@ -711,68 +723,198 @@ class FileRepository(
         }
     }
 
+    private fun resolveSourceDiskFile(file: ManagedFile): File? {
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val candidates = buildList {
+            if (!file.id.startsWith("content://") && file.id.isNotBlank()) {
+                add(normalizeStoragePath(file.id, primaryRoot))
+                add(file.id)
+            }
+            if (!file.uriString.startsWith("content://") && file.uriString.isNotBlank()) {
+                val clean = file.uriString.removePrefix("file://")
+                add(normalizeStoragePath(clean, primaryRoot))
+                add(clean)
+            }
+        }
+        for (path in candidates) {
+            val f = File(path)
+            if (f.exists() && f.isFile) return f
+        }
+        return null
+    }
+
+    private fun resolveDestinationDir(targetRelativeDir: String): File? {
+        val cleanRel = targetRelativeDir.trim().trim('/')
+        val primaryRoot = getPrimaryStorageRoot()
+        val directDest = if (cleanRel.isBlank()) primaryRoot else File(primaryRoot, cleanRel)
+        if (!directDest.exists()) {
+            runCatching { directDest.mkdirs() }
+        }
+        if (directDest.exists() && directDest.isDirectory && directDest.canWrite()) {
+            return directDest
+        }
+        // Fallback when All Files Access isn't granted: map target inside app-writable vaultRoot
+        if (!StoragePermissions.hasAllFilesAccess(context)) {
+            val vaultDest = if (cleanRel.isBlank()) vaultRoot else File(vaultRoot, cleanRel)
+            if (!vaultDest.exists()) runCatching { vaultDest.mkdirs() }
+            if (vaultDest.exists() && vaultDest.isDirectory && vaultDest.canWrite()) {
+                return vaultDest
+            }
+        }
+        return null
+    }
+
+    private fun writeViaMediaStorePublic(file: ManagedFile, targetRelativeDir: String): CachedFileEntity? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val cleanRel = targetRelativeDir.trim().trim('/')
+        val relPath = when {
+            cleanRel.isBlank() -> Environment.DIRECTORY_DOWNLOADS + "/NANTEZFILES"
+            cleanRel.startsWith(Environment.DIRECTORY_DOWNLOADS, ignoreCase = true) ||
+                cleanRel.startsWith(Environment.DIRECTORY_DOCUMENTS, ignoreCase = true) -> cleanRel
+            else -> "${Environment.DIRECTORY_DOWNLOADS}/$cleanRel"
+        }
+        return runCatching {
+            val mime = file.mimeType.ifBlank { FileUtils.inferMimeType(file.name) }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val destUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+            val bytesCopied = resolver.openOutputStream(destUri)?.use { out ->
+                openInputStream(file)?.use { input -> input.copyTo(out) } ?: -1L
+            } ?: -1L
+            if (bytesCopied <= 0L) {
+                runCatching { resolver.delete(destUri, null, null) }
+                return@runCatching null
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(destUri, values, null, null)
+
+            buildMediaStoreEntity(
+                id = destUri.toString(),
+                name = file.name,
+                dataPath = "",
+                contentUriStr = destUri.toString(),
+                mimeType = mime,
+                sizeBytes = bytesCopied,
+                lastModified = System.currentTimeMillis(),
+                category = FileUtils.classifyCategory(file.extension, mime, relPath.substringAfterLast('/')),
+                isStarred = file.isStarred
+            )
+        }.getOrNull()
+    }
+
     suspend fun moveFilesToFolder(
         files: List<ManagedFile>,
         targetRelativeDir: String
-    ): Int = withContext(Dispatchers.IO) {
-        if (files.isEmpty()) return@withContext 0
-        val baseRoot = getPrimaryStorageRoot()
+    ): TransferResult = withContext(Dispatchers.IO) {
         val cleanRel = targetRelativeDir.trim().trim('/')
-        val destDir = if (cleanRel.isBlank()) baseRoot else File(baseRoot, cleanRel)
-        if (!destDir.exists()) destDir.mkdirs()
-        if (!destDir.exists() || !destDir.isDirectory) return@withContext 0
+        val targetLabel = cleanRel.ifBlank { "Root storage" }
+        if (files.isEmpty()) return@withContext TransferResult(0, 0, 0, targetLabel)
+
+        val baseRoot = getPrimaryStorageRoot()
+        val destDir = resolveDestinationDir(cleanRel)
+        val usePublicMediaStore = destDir == null && !StoragePermissions.hasAllFilesAccess(context)
+        if (destDir == null && !usePublicMediaStore) {
+            return@withContext TransferResult(0, 0, files.size, targetLabel)
+        }
 
         val movedOldIds = mutableListOf<String>()
         val upserted = mutableListOf<CachedFileEntity>()
         val newMediaPaths = mutableListOf<String>()
+        var alreadyCount = 0
+        var failedCount = 0
 
         for (file in files) {
-            val destFile = uniqueTargetFile(destDir, file.name)
-            val sourceDiskPath = when {
-                !file.id.startsWith("content://") -> file.id
-                !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
-                else -> null
-            }
-            val sourceFile = sourceDiskPath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-            if (sourceFile?.parentFile?.absolutePath == destDir.absolutePath) {
-                continue
-            }
-
-            val movedOk = if (sourceFile != null && runCatching { sourceFile.renameTo(destFile) }.getOrDefault(false)) {
-                if (file.mediaContentUri.startsWith("content://")) {
-                    runCatching { context.contentResolver.delete(Uri.parse(file.mediaContentUri), null, null) }
+            val sourceFile = resolveSourceDiskFile(file)
+            if (destDir != null) {
+                val srcParentCanon = sourceFile?.parentFile?.let { p ->
+                    runCatching { p.canonicalPath }.getOrDefault(p.absolutePath)
                 }
-                true
-            } else {
-                val copied = runCatching {
-                    openInputStream(file)?.use { input ->
-                        destFile.outputStream().use { output -> input.copyTo(output) }
-                        true
-                    } ?: false
-                }.getOrDefault(false)
-                if (copied && destFile.exists()) {
-                    deletePhysicalFile(file)
-                    true
+                val dstDirCanon = runCatching { destDir.canonicalPath }.getOrDefault(destDir.absolutePath)
+                if (srcParentCanon != null && srcParentCanon == dstDirCanon) {
+                    alreadyCount++
+                    continue
+                }
+
+                val destFile = uniqueTargetFile(destDir, file.name)
+                var movedOk = false
+                if (sourceFile != null && runCatching { sourceFile.renameTo(destFile) }.getOrDefault(false) && destFile.exists()) {
+                    if (file.mediaContentUri.startsWith("content://")) {
+                        runCatching { context.contentResolver.delete(Uri.parse(file.mediaContentUri), null, null) }
+                    }
+                    movedOk = true
                 } else {
-                    runCatching { destFile.delete() }
-                    false
+                    val copied = runCatching {
+                        val stream = openInputStream(file) ?: sourceFile?.inputStream()
+                        stream?.use { input ->
+                            destFile.outputStream().use { output ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                                output.flush()
+                            }
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                    if (copied && destFile.exists() && destFile.length() > 0L) {
+                        val deletedSource = if (sourceFile != null) {
+                            runCatching { sourceFile.delete() }.getOrDefault(false) || deletePhysicalFile(file)
+                        } else {
+                            deletePhysicalFile(file)
+                        }
+                        if (deletedSource || !(sourceFile?.exists() ?: false)) {
+                            movedOk = true
+                        } else {
+                            // Remove duplicate copy if source could not be deleted (e.g., read-only MediaStore URI)
+                            runCatching { destFile.delete() }
+                        }
+                    } else {
+                        runCatching { destFile.delete() }
+                    }
                 }
-            }
 
-            if (movedOk && destFile.exists()) {
-                val entity = buildEntityFromFile(
-                    file = destFile,
-                    root = baseRoot,
-                    origin = if (StoragePermissions.hasAllFilesAccess(context)) FileOrigin.EXTERNAL_STORAGE else FileOrigin.APP_VAULT,
-                    isSafe = false,
-                    isStarred = file.isStarred,
-                    existingMediaUri = ""
-                )
-                movedOldIds.add(file.id)
-                upserted.add(entity)
-                newMediaPaths.add(destFile.absolutePath)
-                if (entity.id != file.id) {
-                    playlistDao.reassignTrackFileId(file.id, entity.id)
+                if (movedOk && destFile.exists()) {
+                    val entityOrigin = if (destFile.absolutePath.startsWith(vaultRoot.absolutePath)) {
+                        FileOrigin.APP_VAULT
+                    } else if (StoragePermissions.hasAllFilesAccess(context)) {
+                        FileOrigin.EXTERNAL_STORAGE
+                    } else {
+                        FileOrigin.APP_VAULT
+                    }
+                    val entityRoot = if (destFile.absolutePath.startsWith(baseRoot.absolutePath)) baseRoot else vaultRoot
+                    val preservedTag = if (file.sourceTag.startsWith("Converted", ignoreCase = true)) file.sourceTag else null
+                    val entity = buildEntityFromFile(
+                        file = destFile,
+                        root = entityRoot,
+                        origin = entityOrigin,
+                        isSafe = false,
+                        isStarred = file.isStarred,
+                        existingMediaUri = "",
+                        overrideSourceTag = preservedTag
+                    )
+                    movedOldIds.add(file.id)
+                    upserted.add(entity)
+                    newMediaPaths.add(destFile.absolutePath)
+                    if (entity.id != file.id) {
+                        runCatching { playlistDao.reassignTrackFileId(file.id, entity.id) }
+                    }
+                } else {
+                    failedCount++
+                }
+            } else {
+                val entity = writeViaMediaStorePublic(file, cleanRel)
+                if (entity != null) {
+                    deletePhysicalFile(file)
+                    movedOldIds.add(file.id)
+                    upserted.add(entity)
+                    if (entity.id != file.id) {
+                        runCatching { playlistDao.reassignTrackFileId(file.id, entity.id) }
+                    }
+                } else {
+                    failedCount++
                 }
             }
         }
@@ -788,7 +930,98 @@ class FileRepository(
                 MediaScannerConnection.scanFile(context, newMediaPaths.toTypedArray(), null, null)
             }
         }
-        upserted.size
+        TransferResult(
+            transferredCount = upserted.size,
+            alreadyInTargetCount = alreadyCount,
+            failedCount = failedCount,
+            targetLabel = targetLabel
+        )
+    }
+
+    suspend fun copyFilesToFolder(
+        files: List<ManagedFile>,
+        targetRelativeDir: String
+    ): TransferResult = withContext(Dispatchers.IO) {
+        val cleanRel = targetRelativeDir.trim().trim('/')
+        val targetLabel = cleanRel.ifBlank { "Root storage" }
+        if (files.isEmpty()) return@withContext TransferResult(0, 0, 0, targetLabel)
+
+        val baseRoot = getPrimaryStorageRoot()
+        val destDir = resolveDestinationDir(cleanRel)
+        val usePublicMediaStore = destDir == null && !StoragePermissions.hasAllFilesAccess(context)
+        if (destDir == null && !usePublicMediaStore) {
+            return@withContext TransferResult(0, 0, files.size, targetLabel)
+        }
+
+        val upserted = mutableListOf<CachedFileEntity>()
+        val newMediaPaths = mutableListOf<String>()
+        var failedCount = 0
+
+        for (file in files) {
+            val sourceFile = resolveSourceDiskFile(file)
+            if (destDir != null) {
+                val destFile = uniqueTargetFile(destDir, file.name)
+                val copied = runCatching {
+                    val stream = openInputStream(file) ?: sourceFile?.inputStream()
+                    stream?.use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                            output.flush()
+                        }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+
+                if (copied && destFile.exists() && destFile.length() > 0L) {
+                    val entityOrigin = if (destFile.absolutePath.startsWith(vaultRoot.absolutePath)) {
+                        FileOrigin.APP_VAULT
+                    } else if (StoragePermissions.hasAllFilesAccess(context)) {
+                        FileOrigin.EXTERNAL_STORAGE
+                    } else {
+                        FileOrigin.APP_VAULT
+                    }
+                    val entityRoot = if (destFile.absolutePath.startsWith(baseRoot.absolutePath)) baseRoot else vaultRoot
+                    val preservedTag = if (file.sourceTag.startsWith("Converted", ignoreCase = true)) file.sourceTag else null
+                    upserted.add(
+                        buildEntityFromFile(
+                            file = destFile,
+                            root = entityRoot,
+                            origin = entityOrigin,
+                            isSafe = false,
+                            isStarred = false,
+                            existingMediaUri = "",
+                            overrideSourceTag = preservedTag
+                        )
+                    )
+                    newMediaPaths.add(destFile.absolutePath)
+                } else {
+                    runCatching { destFile.delete() }
+                    failedCount++
+                }
+            } else {
+                val entity = writeViaMediaStorePublic(file, cleanRel)
+                if (entity != null) {
+                    upserted.add(entity.copy(isStarred = false))
+                } else {
+                    failedCount++
+                }
+            }
+        }
+
+        if (upserted.isNotEmpty()) {
+            cachedFileDao.upsertAll(upserted)
+        }
+        if (newMediaPaths.isNotEmpty()) {
+            runCatching {
+                MediaScannerConnection.scanFile(context, newMediaPaths.toTypedArray(), null, null)
+            }
+        }
+        TransferResult(
+            transferredCount = upserted.size,
+            alreadyInTargetCount = 0,
+            failedCount = failedCount,
+            targetLabel = targetLabel
+        )
     }
 
     suspend fun renameFile(file: ManagedFile, newNameRaw: String): Result<ManagedFile> = withContext(Dispatchers.IO) {
@@ -1108,16 +1341,16 @@ class FileRepository(
                     val modSec = if (modCol >= 0) c.getLong(modCol) else 0L
                     val rawMime = if (mimeCol >= 0) c.getString(mimeCol) else null
 
-                    // Only stat disk file when MediaStore.Files might have returned a directory/stale 0-byte row
+                    // Verify disk file whenever size is unknown/zero or MediaStore.Files might return a directory
                     var fileOnDisk: File? = null
-                    if (fixedCategory == null && rawSize <= 0L && normalizedPath.isNotBlank()) {
+                    if ((fixedCategory == null || rawSize <= 0L) && normalizedPath.isNotBlank()) {
                         fileOnDisk = File(normalizedPath)
                         if (fileOnDisk.isDirectory) continue
                         if (hasAllFiles && !fileOnDisk.exists()) continue
                     }
 
                     val size = if (rawSize > 0L) rawSize else (fileOnDisk?.length() ?: 0L).coerceAtLeast(0L)
-                    if (size < 0L) continue
+                    if (isZeroByteFile(size)) continue
 
                     val mime = rawMime ?: FileUtils.inferMimeType(name)
                     val canonicalId = normalizedPath.ifBlank { contentUriStr }
@@ -1270,6 +1503,8 @@ class FileRepository(
                         depth = depth + 1
                     )
                 } else if (attrs.isRegularFile) {
+                    val fileSize = attrs.size()
+                    if (isZeroByteFile(fileSize)) continue
                     if (!seenDiskPaths.add(normalized)) continue
                     val fileName = childPath.fileName?.toString() ?: continue
                     val parentName = dir.name.ifBlank { "Internal" }
@@ -1291,7 +1526,7 @@ class FileRepository(
                             name = fileName,
                             extension = ext,
                             mimeType = mime,
-                            sizeBytes = attrs.size(),
+                            sizeBytes = fileSize,
                             lastModified = attrs.lastModifiedTime().toMillis(),
                             uriString = Uri.fromFile(childPath.toFile()).toString(),
                             mediaContentUri = "",
@@ -1339,7 +1574,7 @@ class FileRepository(
                 val normalized = normalizeStoragePath(childAbs, primaryRootPath)
                 if (!seenDiskPaths.add(normalized)) continue
                 val entity = runCatching {
-                    if (!child.isFile || !child.canRead()) return@runCatching null
+                    if (!child.isFile || !child.canRead() || isZeroByteFile(child.length())) return@runCatching null
                     buildEntityFromFile(
                         file = child,
                         root = root,
@@ -1392,7 +1627,7 @@ class FileRepository(
                 )
             } else {
                 val entity = runCatching {
-                    if (!child.isFile || !child.canRead() || isIgnoredSystemPath(child.absolutePath)) {
+                    if (!child.isFile || !child.canRead() || isZeroByteFile(child.length()) || isIgnoredSystemPath(child.absolutePath)) {
                         return@runCatching null
                     }
                     val normalized = normalizeStoragePath(child.absolutePath, primaryRootPath)
@@ -1498,6 +1733,8 @@ class FileRepository(
         const val AUTO_RESCAN_INTERVAL_MS = 15L * 60L * 1000L
         private const val FIRST_SCAN_BATCH_SIZE = 150
         private const val SCAN_BATCH_SIZE = 2500
+
+        fun isZeroByteFile(sizeBytes: Long): Boolean = sizeBytes <= 0L
 
         fun shouldAutoScanOnLaunch(
             nonSafeCount: Int,

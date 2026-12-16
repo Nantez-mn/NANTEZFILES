@@ -22,7 +22,7 @@ import android.view.SurfaceHolder
 import androidx.core.content.ContextCompat
 import com.example.model.ManagedFile
 import com.example.ui.components.loadVideoCoverThumbnail
-import com.example.ui.components.peekVideoCoverFromMemory
+import com.example.ui.components.peekFullVideoCoverFromMemory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -153,11 +153,37 @@ object AudioPlaybackController {
     private val customSavedLevels = ShortArray(5) { 0 }
     private val shuffleHistory = ArrayDeque<String>()
 
+    private var playbackPrefs: android.content.SharedPreferences? = null
+    private var prefetchJob: Job? = null
+
     fun init(context: Context) {
         if (appContext == null) {
-            appContext = context.applicationContext
+            val appCtx = context.applicationContext
+            appContext = appCtx
+            val prefs = appCtx.getSharedPreferences("nantez_playback_prefs", Context.MODE_PRIVATE)
+            playbackPrefs = prefs
+            val savedMode = runCatching {
+                PlaybackPlayMode.valueOf(prefs.getString("play_mode", PlaybackPlayMode.FOLLOW_ORDER.name) ?: PlaybackPlayMode.FOLLOW_ORDER.name)
+            }.getOrDefault(PlaybackPlayMode.FOLLOW_ORDER)
+            val savedAutoScroll = prefs.getBoolean("video_auto_scroll", false)
+            _state.update {
+                it.copy(
+                    playMode = savedMode,
+                    isLooping = savedMode == PlaybackPlayMode.LOOP_ONE,
+                    autoScrollVideo = savedAutoScroll
+                )
+            }
             refreshSystemVolume()
         }
+    }
+
+    private fun isPlayableMedia(file: ManagedFile): Boolean {
+        if (file.sizeBytes <= 0L) return false
+        if (!file.id.startsWith("content://")) {
+            val f = File(file.id)
+            if (f.exists() && f.length() <= 0L) return false
+        }
+        return true
     }
 
     fun setStarToggleHandler(handler: ((ManagedFile) -> Unit)?) {
@@ -217,9 +243,13 @@ object AudioPlaybackController {
         queueTitle: String = "All Tracks"
     ) {
         init(context)
-        val normalizedList = playlist.ifEmpty { listOf(file) }
+        val validPool = playlist.filter(::isPlayableMedia)
+        val normalizedList = if (validPool.isNotEmpty()) validPool else listOf(file).filter(::isPlayableMedia)
+        if (normalizedList.isEmpty()) return
+        val targetFile = if (isPlayableMedia(file)) file else normalizedList.first()
+
         val current = _state.value.currentFile
-        if (current?.id == file.id && !_state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
+        if (current?.id == targetFile.id && !_state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
             _state.update {
                 it.copy(
                     playlist = normalizedList,
@@ -235,7 +265,7 @@ object AudioPlaybackController {
         }
         val audioLoop = _state.value.playMode == PlaybackPlayMode.LOOP_ONE
         _state.update { it.copy(isLooping = audioLoop) }
-        startTrackInternal(context.applicationContext, file, normalizedList, queueTitle, isVideo = false, initialCover = null)
+        startTrackInternal(context.applicationContext, targetFile, normalizedList, queueTitle, isVideo = false, initialCover = null)
     }
 
     fun playVideo(
@@ -246,10 +276,15 @@ object AudioPlaybackController {
         initialCover: Bitmap? = null
     ) {
         init(context)
-        val normalizedList = playlist.ifEmpty { listOf(file) }
+        val validPool = playlist.filter(::isPlayableMedia)
+        val normalizedList = if (validPool.isNotEmpty()) validPool else listOf(file).filter(::isPlayableMedia)
+        if (normalizedList.isEmpty()) return
+        val targetFile = if (isPlayableMedia(file)) file else normalizedList.first()
+
         val current = _state.value.currentFile
-        val cover = initialCover ?: peekVideoCoverFromMemory(file)
-        if (current?.id == file.id && _state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
+        val cover = initialCover?.takeIf { maxOf(it.width, it.height) >= 320 }
+            ?: peekFullVideoCoverFromMemory(targetFile)
+        if (current?.id == targetFile.id && _state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
             _state.update { st ->
                 st.copy(
                     playlist = normalizedList,
@@ -263,7 +298,25 @@ object AudioPlaybackController {
         if (!_state.value.isVideo) {
             _state.update { it.copy(isLooping = false) }
         }
-        startTrackInternal(context.applicationContext, file, normalizedList, queueTitle, isVideo = true, initialCover = cover)
+        startTrackInternal(context.applicationContext, targetFile, normalizedList, queueTitle, isVideo = true, initialCover = cover)
+        prefetchAdjacentVideos(context.applicationContext, normalizedList, targetFile.id)
+    }
+
+    private fun prefetchAdjacentVideos(ctx: Context, list: List<ManagedFile>, currentId: String) {
+        prefetchJob?.cancel()
+        val idx = list.indexOfFirst { it.id == currentId }
+        if (idx < 0 || list.size <= 1) return
+        val adjacent = listOfNotNull(
+            list.getOrNull(idx + 1),
+            list.getOrNull(idx - 1)
+        )
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            for (item in adjacent) {
+                if (peekFullVideoCoverFromMemory(item) == null && isPlayableMedia(item)) {
+                    loadVideoCoverThumbnail(ctx, item, maxDimPx = 640, forFullscreen = true)
+                }
+            }
+        }
     }
 
     fun attachVideoSurface(fileId: String, holder: SurfaceHolder) {
@@ -284,6 +337,7 @@ object AudioPlaybackController {
 
     fun setVideoAutoScroll(enabled: Boolean) {
         _state.update { it.copy(autoScrollVideo = enabled) }
+        playbackPrefs?.edit()?.putBoolean("video_auto_scroll", enabled)?.apply()
     }
 
     fun setBackgroundVideoPlay(enabled: Boolean) {
@@ -333,7 +387,7 @@ object AudioPlaybackController {
         val fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name }
         val cachedAudioMeta = if (!isVideo) audioMetaCache.get(file.id) else null
         val immediateArt = if (isVideo) {
-            initialCover ?: peekVideoCoverFromMemory(file)
+            initialCover?.takeIf { maxOf(it.width, it.height) >= 320 } ?: peekFullVideoCoverFromMemory(file)
         } else {
             cachedAudioMeta?.art
         }
@@ -433,10 +487,11 @@ object AudioPlaybackController {
                 if (st.isVideo) {
                     if (st.isLooping) return@setOnCompletionListener
                     if (st.autoScrollVideo) {
-                        val list = st.playlist
+                        val list = st.playlist.filter(::isPlayableMedia)
                         val idx = list.indexOfFirst { it.id == file.id }
                         if (idx in 0 until list.lastIndex) {
                             startTrackInternal(ctx, list[idx + 1], list, st.activeQueueTitle, isVideo = true)
+                            prefetchAdjacentVideos(ctx, list, list[idx + 1].id)
                             return@setOnCompletionListener
                         }
                     }
@@ -446,6 +501,7 @@ object AudioPlaybackController {
                     return@setOnCompletionListener
                 }
 
+                val list = st.playlist.filter(::isPlayableMedia)
                 when (st.playMode) {
                     PlaybackPlayMode.LOOP_ONE -> return@setOnCompletionListener
                     PlaybackPlayMode.OFF -> {
@@ -454,7 +510,6 @@ object AudioPlaybackController {
                         syncForegroundService(ctx)
                     }
                     PlaybackPlayMode.FOLLOW_ORDER -> {
-                        val list = st.playlist
                         val idx = list.indexOfFirst { it.id == file.id }
                         if (idx in 0 until list.lastIndex) {
                             recordShuffleHistory(file.id)
@@ -466,7 +521,6 @@ object AudioPlaybackController {
                         }
                     }
                     PlaybackPlayMode.SHUFFLE -> {
-                        val list = st.playlist
                         val candidates = list.filter { it.id != file.id }
                         if (candidates.isNotEmpty()) {
                             recordShuffleHistory(file.id)
@@ -518,7 +572,7 @@ object AudioPlaybackController {
         if (isVideo) {
             if (immediateArt == null) {
                 metaJob = scope.launch(Dispatchers.IO) {
-                    val cover = loadVideoCoverThumbnail(ctx, file, maxDimPx = 280)
+                    val cover = loadVideoCoverThumbnail(ctx, file, maxDimPx = 640, forFullscreen = true)
                     if (cover != null && _state.value.currentFile?.id == file.id) {
                         _state.update { cur ->
                             cur.copy(
@@ -603,7 +657,7 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist
+        val list = st.playlist.filter(::isPlayableMedia)
         if (list.isEmpty()) return
 
         if (st.isVideo) {
@@ -616,6 +670,7 @@ object AudioPlaybackController {
             if (nextFile != null) {
                 if (currentSurfaceFileId != null) currentSurfaceFileId = nextFile.id
                 startTrackInternal(ctx, nextFile, list, st.activeQueueTitle, isVideo = true)
+                prefetchAdjacentVideos(ctx, list, nextFile.id)
             } else {
                 seekTo(0)
             }
@@ -646,7 +701,7 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist
+        val list = st.playlist.filter(::isPlayableMedia)
         if (list.isEmpty()) return
 
         if (st.isVideo) {
@@ -659,6 +714,7 @@ object AudioPlaybackController {
             if (prevFile != null) {
                 if (currentSurfaceFileId != null) currentSurfaceFileId = prevFile.id
                 startTrackInternal(ctx, prevFile, list, st.activeQueueTitle, isVideo = true)
+                prefetchAdjacentVideos(ctx, list, prevFile.id)
             } else {
                 seekTo(0)
             }
@@ -688,6 +744,7 @@ object AudioPlaybackController {
         val nextMode = _state.value.playMode.next()
         val loopSingle = nextMode == PlaybackPlayMode.LOOP_ONE
         _state.update { it.copy(playMode = nextMode, isLooping = loopSingle) }
+        playbackPrefs?.edit()?.putString("play_mode", nextMode.name)?.apply()
         if (_state.value.isPrepared) {
             runCatching { mediaPlayer?.isLooping = loopSingle }
         }

@@ -112,9 +112,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     val mediaToolsEngine = MediaToolsEngine(application, fileRepository)
     private val storageWatcher = StorageWatcher(application, fileRepository)
 
+    private val uiPrefs = application.getSharedPreferences("nantez_ui_prefs", android.content.Context.MODE_PRIVATE)
     private val _searchQuery = MutableStateFlow("")
-    private val _sortOption = MutableStateFlow(SortOption.DATE_DESC)
-    private val _randomSeed = MutableStateFlow(System.currentTimeMillis())
+    private val _sortOption = MutableStateFlow(
+        runCatching {
+            SortOption.valueOf(uiPrefs.getString("sort_option", SortOption.DATE_DESC.name) ?: SortOption.DATE_DESC.name)
+        }.getOrDefault(SortOption.DATE_DESC)
+    )
+    private val _randomSeed = MutableStateFlow(
+        uiPrefs.getLong("random_seed", 0L).takeIf { it != 0L } ?: System.currentTimeMillis()
+    )
     private val _selectedIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isSafeUnlocked = MutableStateFlow(false)
     private val _isScanning = MutableStateFlow(false)
@@ -156,6 +163,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         var totalIndexed = 0L
 
         for (file in all) {
+            if (file.sizeBytes <= 0L) continue
             if (file.isInSafeFolder) {
                 safe.add(file)
             } else {
@@ -290,7 +298,10 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = FilesUiState(hasAllFilesAccess = StoragePermissions.hasAllFilesAccess(application))
+        initialValue = FilesUiState(
+            sortOption = _sortOption.value,
+            hasAllFilesAccess = StoragePermissions.hasAllFilesAccess(application)
+        )
     )
 
     private var lastAutoScanRealtimeMs: Long = 0L
@@ -310,8 +321,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching { fileRepository.purgeZeroByteCachedFiles() }
             runCatching { fileRepository.purgeExpiredTrash() }
             storageWatcher.start()
+
+            val storedSort = prefsRepo.sortOption.first()
+            if (storedSort != _sortOption.value && !uiPrefs.contains("sort_option")) {
+                _sortOption.value = storedSort
+            }
 
             val nonSafeCount = fileRepository.getNonSafeCount()
             val hasInitial = prefsRepo.hasInitialScan.first()
@@ -446,9 +463,23 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSortOption(option: SortOption) {
         if (option == SortOption.RANDOM) {
-            _randomSeed.value = System.currentTimeMillis()
+            val seed = System.currentTimeMillis()
+            _randomSeed.value = seed
+            uiPrefs.edit().putLong("random_seed", seed).apply()
         }
         _sortOption.value = option
+        uiPrefs.edit().putString("sort_option", option.name).apply()
+        viewModelScope.launch {
+            prefsRepo.setSortOption(option)
+        }
+    }
+
+    fun getPersistedGridMode(scopeKey: String, defaultGrid: Boolean): Boolean {
+        return uiPrefs.getBoolean("grid_mode_$scopeKey", defaultGrid)
+    }
+
+    fun setPersistedGridMode(scopeKey: String, isGrid: Boolean) {
+        uiPrefs.edit().putBoolean("grid_mode_$scopeKey", isGrid).apply()
     }
 
     fun createPlaylist(name: String, initialTrackIds: List<String> = emptyList()) {
@@ -538,13 +569,31 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         if (files.isEmpty()) return
         viewModelScope.launch {
             val movedIds = files.map { it.id }.toSet()
-            val count = fileRepository.moveFilesToFolder(files, targetRelativeDir)
+            val res = fileRepository.moveFilesToFolder(files, targetRelativeDir)
             _selectedIds.value = _selectedIds.value - movedIds
-            val destLabel = targetRelativeDir.trim('/').ifBlank { "Root storage" }
-            if (count > 0) {
-                _events.emit("Moved $count file(s) to $destLabel")
+            when {
+                res.transferredCount > 0 && res.alreadyInTargetCount > 0 ->
+                    _events.emit("Moved ${res.transferredCount} file(s) to ${res.targetLabel} (${res.alreadyInTargetCount} already there)")
+                res.transferredCount > 0 ->
+                    _events.emit("Moved ${res.transferredCount} file(s) to ${res.targetLabel}")
+                res.alreadyInTargetCount > 0 && res.failedCount == 0 ->
+                    _events.emit("Selected file(s) already in ${res.targetLabel}")
+                else ->
+                    _events.emit("Could not move selected file(s) to ${res.targetLabel}")
+            }
+        }
+    }
+
+    fun copyFilesToFolder(files: List<ManagedFile>, targetRelativeDir: String) {
+        if (files.isEmpty()) return
+        viewModelScope.launch {
+            val ids = files.map { it.id }.toSet()
+            val res = fileRepository.copyFilesToFolder(files, targetRelativeDir)
+            _selectedIds.value = _selectedIds.value - ids
+            if (res.transferredCount > 0) {
+                _events.emit("Copied ${res.transferredCount} file(s) to ${res.targetLabel}")
             } else {
-                _events.emit("Selected file(s) already in $destLabel or could not move")
+                _events.emit("Could not copy selected file(s) to ${res.targetLabel}")
             }
         }
     }

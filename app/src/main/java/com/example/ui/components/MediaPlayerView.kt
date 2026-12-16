@@ -96,6 +96,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -532,11 +533,11 @@ private fun VideoMediaPlayerContent(
     var isUserSeeking by remember(file.id) { mutableStateOf(false) }
     var seekSliderMs by remember(file.id) { mutableFloatStateOf(0f) }
 
-    var videoCover by remember(file.id) { mutableStateOf(peekVideoCoverFromMemory(file)) }
+    var videoCover by remember(file.id) { mutableStateOf(peekFullVideoCoverFromMemory(file)) }
     var surfaceHolderRef by remember { mutableStateOf<SurfaceHolder?>(null) }
 
     LaunchedEffect(file.id) {
-        val cover = videoCover ?: peekVideoCoverFromMemory(file)
+        val cover = videoCover ?: peekFullVideoCoverFromMemory(file)
         AudioPlaybackController.playVideo(
             context = context,
             file = file,
@@ -577,12 +578,12 @@ private fun VideoMediaPlayerContent(
     var renderFallbackCleared by remember(file.id) { mutableStateOf(false) }
     LaunchedEffect(file.id, isPlaying, isFirstFrameRenderedRaw) {
         if (isPlaying && !isFirstFrameRenderedRaw && !renderFallbackCleared) {
-            delay(180L)
+            delay(120L)
             renderFallbackCleared = true
         }
     }
-    val isFirstFrameRendered = isFirstFrameRenderedRaw || renderFallbackCleared
-    val effectiveCover = videoCover ?: if (isCurrentVideo) mediaState.albumArt else null
+    val isFirstFrameRendered = isFirstFrameRenderedRaw || renderFallbackCleared || (isPlaying && positionMs > 0)
+    val effectiveCover = videoCover ?: (if (isCurrentVideo) mediaState.albumArt?.takeIf { maxOf(it.width, it.height) >= 320 } else null)
     val isStarred = if (isCurrentVideo) mediaState.currentFile?.isStarred ?: file.isStarred else file.isStarred
 
     val videoAspectRatio = remember(
@@ -646,7 +647,7 @@ private fun VideoMediaPlayerContent(
 
     LaunchedEffect(file.id) {
         if (videoCover == null) {
-            val loaded = loadVideoCoverThumbnail(context, file, maxDimPx = 280)
+            val loaded = loadVideoCoverThumbnail(context, file, maxDimPx = 640, forFullscreen = true)
             if (loaded != null) {
                 videoCover = loaded
             }
@@ -741,6 +742,7 @@ private fun VideoMediaPlayerContent(
                                 bitmap = coverBmp.asImageBitmap(),
                                 contentDescription = file.name,
                                 contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.High,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1342,10 +1344,14 @@ private fun Modifier.videoStageGestures(
         val heightPx = size.height.toFloat().coerceAtLeast(320f)
         val xFrac = down.position.x / widthPx
 
+        val hThreshold = minOf(widthPx * 0.055f, 36.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
+        val vThreshold = minOf(heightPx * 0.055f, 40.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
+
         var accumDx = 0f
         var accumDy = 0f
         var gestureMode = 0 // 0=undecided, 1=brightness/volume, 2=horizontal track swipe, 3=vertical track swipe
         var movedPastSlop = false
+        var hasTriggeredSwitch = false
 
         var currentBrightness = getCurrentWindowBrightness(context, activity)
         val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
@@ -1359,12 +1365,12 @@ private fun Modifier.videoStageGestures(
             if (!change.pressed) {
                 if (!movedPastSlop && !change.isConsumed) {
                     onTapToggleControls()
-                } else if (gestureMode == 2) {
-                    if (accumDx < -widthPx * 0.16f && hasNext) onNextVideo()
-                    else if (accumDx > widthPx * 0.16f && hasPrev) onPrevVideo()
-                } else if (gestureMode == 3) {
-                    if (accumDy < -heightPx * 0.14f && hasNext) onNextVideo()
-                    else if (accumDy > heightPx * 0.14f && hasPrev) onPrevVideo()
+                } else if (!hasTriggeredSwitch && gestureMode == 2) {
+                    if (accumDx < -hThreshold && hasNext) onNextVideo()
+                    else if (accumDx > hThreshold && hasPrev) onPrevVideo()
+                } else if (!hasTriggeredSwitch && gestureMode == 3) {
+                    if (accumDy < -vThreshold && hasNext) onNextVideo()
+                    else if (accumDy > vThreshold && hasPrev) onPrevVideo()
                 }
                 break
             }
@@ -1379,9 +1385,9 @@ private fun Modifier.videoStageGestures(
 
             if (gestureMode == 0 && movedPastSlop) {
                 if (change.isConsumed) break
-                if (abs(accumDx) > abs(accumDy) * 1.2f && abs(accumDx) > touchSlop) {
+                if (abs(accumDx) > abs(accumDy) * 1.15f && abs(accumDx) > touchSlop) {
                     gestureMode = if (!autoScrollMode) 2 else 99
-                } else if (abs(accumDy) > abs(accumDx) * 1.15f && abs(accumDy) > touchSlop) {
+                } else if (abs(accumDy) > abs(accumDx) * 1.1f && abs(accumDy) > touchSlop) {
                     gestureMode = if (autoScrollMode && xFrac in 0.22f..0.78f) {
                         3 // Center vertical swipe switches videos when Auto-Scroll is ON
                     } else {
@@ -1407,8 +1413,28 @@ private fun Modifier.videoStageGestures(
                     AudioPlaybackController.setSystemVolumePercent(currentVolFrac)
                     onHudUpdate(GestureHudState(GestureHudType.VOLUME, currentVolFrac))
                 }
-            } else if (gestureMode == 2 || gestureMode == 3) {
+            } else if (gestureMode == 2) {
                 change.consume()
+                if (!hasTriggeredSwitch) {
+                    if (accumDx <= -hThreshold && hasNext) {
+                        hasTriggeredSwitch = true
+                        onNextVideo()
+                    } else if (accumDx >= hThreshold && hasPrev) {
+                        hasTriggeredSwitch = true
+                        onPrevVideo()
+                    }
+                }
+            } else if (gestureMode == 3) {
+                change.consume()
+                if (!hasTriggeredSwitch) {
+                    if (accumDy <= -vThreshold && hasNext) {
+                        hasTriggeredSwitch = true
+                        onNextVideo()
+                    } else if (accumDy >= vThreshold && hasPrev) {
+                        hasTriggeredSwitch = true
+                        onPrevVideo()
+                    }
+                }
             }
         }
     }

@@ -39,10 +39,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Gif
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Save
@@ -87,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,8 +108,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import coil.Coil
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import com.example.converter.ArchiveEntryInfo
 import com.example.converter.ConversionFormat
 import com.example.converter.DocxBlock
@@ -117,6 +124,7 @@ import com.example.converter.UniversalConverterEngine
 import com.example.data.FileRepository
 import com.example.model.ManagedFile
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.FileTypeBadgeIcon
 import com.example.ui.components.InAppMediaPlayer
 import com.example.ui.components.MediaFormats
@@ -166,11 +174,29 @@ fun FilePreviewScreen(
     onExportDownloads: (ManagedFile) -> Unit,
     onShare: (ManagedFile) -> Unit,
     onOpenExternal: (ManagedFile) -> Unit,
-    onDeleteAndExit: (ManagedFile) -> Unit
+    onDeleteAndExit: (ManagedFile) -> Unit,
+    onCopyTo: (ManagedFile) -> Unit = {},
+    onMoveTo: (ManagedFile) -> Unit = {}
 ) {
     val context = LocalContext.current
-    var content by remember(file.id, file.lastModified) { mutableStateOf<PreviewContent>(PreviewContent.Loading) }
+    val ext = file.extension.lowercase()
+    val canEdit = ext in EDITABLE_EXTS
+    val isImageFile = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+    val isVideoFile = MediaFormats.isVideo(file)
+    val isArchiveFile = ext in ARCHIVE_EXTS
+
+    var content by remember(file.id, file.lastModified) {
+        mutableStateOf<PreviewContent>(
+            when {
+                isImageFile -> PreviewContent.ImagePreview
+                isVideoFile -> PreviewContent.VideoPlayer
+                MediaFormats.isAudio(file) -> PreviewContent.AudioPlayer
+                else -> PreviewContent.Loading
+            }
+        )
+    }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showFileInfo by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var menuInteractTick by remember { mutableIntStateOf(0) }
     var isTouchingMenu by remember { mutableStateOf(false) }
@@ -181,8 +207,9 @@ fun FilePreviewScreen(
     var isTouchingPhotoBar by remember { mutableStateOf(false) }
     val photoBarScrollState = rememberScrollState()
 
-    BackHandler(enabled = showDeleteConfirm || menuExpanded) {
+    BackHandler(enabled = showFileInfo || showDeleteConfirm || menuExpanded) {
         when {
+            showFileInfo -> showFileInfo = false
             showDeleteConfirm -> showDeleteConfirm = false
             menuExpanded -> menuExpanded = false
         }
@@ -191,12 +218,6 @@ fun FilePreviewScreen(
     // Image live adjustments (brightness -0.5..0.5, saturation 0..2.5)
     var imageBrightness by remember(file.id) { mutableFloatStateOf(0f) }
     var imageSaturation by remember(file.id) { mutableFloatStateOf(1f) }
-
-    val ext = file.extension.lowercase()
-    val canEdit = ext in EDITABLE_EXTS
-    val isImageFile = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
-    val isVideoFile = MediaFormats.isVideo(file)
-    val isArchiveFile = ext in ARCHIVE_EXTS
 
     // Auto-close top-right 3-dots panel after 3s idle; stay active while scrolling/touching and restart countdown when stopped
     LaunchedEffect(menuExpanded, menuInteractTick, menuScrollState.isScrollInProgress, isTouchingMenu) {
@@ -370,6 +391,30 @@ fun FilePreviewScreen(
                     }
                     val hasPrevPhoto = currentPhotoIdx > 0
                     val hasNextPhoto = currentPhotoIdx in 0 until siblingPlaylist.lastIndex
+                    val lowRamPhoto = remember(context) {
+                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 96
+                    }
+                    val targetPhotoSize = remember(lowRamPhoto) {
+                        if (lowRamPhoto) Size(2400, 2400) else Size.ORIGINAL
+                    }
+
+                    LaunchedEffect(file.id, currentPhotoIdx, siblingPlaylist, targetPhotoSize) {
+                        val loader = Coil.imageLoader(context)
+                        listOfNotNull(
+                            siblingPlaylist.getOrNull(currentPhotoIdx + 1),
+                            siblingPlaylist.getOrNull(currentPhotoIdx - 1)
+                        ).forEach { adj ->
+                            loader.enqueue(
+                                ImageRequest.Builder(context)
+                                    .data(FileUtils.bestReadableUri(adj))
+                                    .size(targetPhotoSize)
+                                    .precision(Precision.EXACT)
+                                    .allowHardware(false)
+                                    .build()
+                            )
+                        }
+                    }
 
                     Box(
                         modifier = Modifier
@@ -380,9 +425,11 @@ fun FilePreviewScreen(
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                    val hThreshold = minOf(widthPx * 0.055f, 36.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
                                     var accumDx = 0f
                                     var accumDy = 0f
                                     var moved = false
+                                    var didTriggerSwipe = false
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -390,10 +437,10 @@ fun FilePreviewScreen(
                                             if (!moved && !change.isConsumed) {
                                                 photoControlsVisible = !photoControlsVisible
                                                 if (photoControlsVisible) photoInteractTick++
-                                            } else if (abs(accumDx) > abs(accumDy)) {
-                                                if (accumDx < -widthPx * 0.14f && hasNextPhoto) {
+                                            } else if (!didTriggerSwipe && abs(accumDx) > abs(accumDy)) {
+                                                if (accumDx <= -hThreshold && hasNextPhoto) {
                                                     onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
-                                                } else if (accumDx > widthPx * 0.14f && hasPrevPhoto) {
+                                                } else if (accumDx >= hThreshold && hasPrevPhoto) {
                                                     onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
                                                 }
                                             }
@@ -405,8 +452,17 @@ fun FilePreviewScreen(
                                         if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
                                             moved = true
                                         }
-                                        if (moved && abs(accumDx) > abs(accumDy) * 1.2f) {
+                                        if (moved && abs(accumDx) > abs(accumDy) * 1.15f) {
                                             change.consume()
+                                            if (!didTriggerSwipe) {
+                                                if (accumDx <= -hThreshold && hasNextPhoto) {
+                                                    didTriggerSwipe = true
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                } else if (accumDx >= hThreshold && hasPrevPhoto) {
+                                                    didTriggerSwipe = true
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -416,11 +472,14 @@ fun FilePreviewScreen(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(FileUtils.bestReadableUri(file))
-                                .size(1080)
-                                .crossfade(true)
+                                .size(targetPhotoSize)
+                                .precision(Precision.EXACT)
+                                .allowHardware(false)
+                                .crossfade(false)
                                 .build(),
                             contentDescription = file.name,
                             contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
                             colorFilter = colorFilter,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1110,6 +1169,22 @@ fun FilePreviewScreen(
                         }
                     )
                     PreviewMenuActionRow(
+                        icon = Icons.Rounded.ContentCopy,
+                        label = "Copy to folder…",
+                        onClick = {
+                            menuExpanded = false
+                            onCopyTo(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
+                        icon = Icons.AutoMirrored.Rounded.DriveFileMove,
+                        label = "Move to folder…",
+                        onClick = {
+                            menuExpanded = false
+                            onMoveTo(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
                         icon = Icons.Rounded.Download,
                         label = "Save to Downloads",
                         onClick = {
@@ -1142,6 +1217,14 @@ fun FilePreviewScreen(
                         }
                     )
                     PreviewMenuActionRow(
+                        icon = Icons.Rounded.Info,
+                        label = "File info",
+                        onClick = {
+                            menuExpanded = false
+                            showFileInfo = true
+                        }
+                    )
+                    PreviewMenuActionRow(
                         icon = Icons.Rounded.Delete,
                         label = "Move to Trash (48h)",
                         tint = MaterialTheme.colorScheme.error,
@@ -1163,6 +1246,13 @@ fun FilePreviewScreen(
                 onDeleteAndExit(file)
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    if (showFileInfo) {
+        FileInfoDialog(
+            file = file,
+            onDismiss = { showFileInfo = false }
         )
     }
 }

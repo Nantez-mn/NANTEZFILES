@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -9,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,15 +26,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
@@ -40,10 +54,12 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,10 +67,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,13 +80,19 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.FolderItem
 import com.example.model.ManagedFile
 import com.example.util.FileUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -101,6 +123,9 @@ fun ManagedFileRow(
     isActivePlayingTrack: Boolean = false,
     isAudioPlaying: Boolean = false,
     onAddToPlaylist: (() -> Unit)? = null,
+    onCopyTo: (() -> Unit)? = null,
+    onMoveTo: (() -> Unit)? = null,
+    onFileInfo: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -238,7 +263,10 @@ fun ManagedFileRow(
                         onShare = onShare,
                         onOpenExternal = onOpenExternal,
                         onDelete = onDelete,
-                        onAddToPlaylist = onAddToPlaylist
+                        onAddToPlaylist = onAddToPlaylist,
+                        onCopyTo = onCopyTo,
+                        onMoveTo = onMoveTo,
+                        onFileInfo = onFileInfo
                     )
                 }
             }
@@ -312,7 +340,10 @@ fun FileOverflowMenu(
     onShare: () -> Unit,
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
-    onAddToPlaylist: (() -> Unit)? = null
+    onAddToPlaylist: (() -> Unit)? = null,
+    onCopyTo: (() -> Unit)? = null,
+    onMoveTo: (() -> Unit)? = null,
+    onFileInfo: (() -> Unit)? = null
 ) {
     val isEditableDoc = file.extension.lowercase() in EDITABLE_DOCUMENT_EXTENSIONS
     val menuScrollState = rememberScrollState()
@@ -386,6 +417,20 @@ fun FileOverflowMenu(
             leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, null) },
             onClick = { onDismiss(); onRename() }
         )
+        if (onCopyTo != null) {
+            DropdownMenuItem(
+                text = { Text("Copy to folder…") },
+                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { onDismiss(); onCopyTo() }
+            )
+        }
+        if (onMoveTo != null) {
+            DropdownMenuItem(
+                text = { Text("Move to folder…") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { onDismiss(); onMoveTo() }
+            )
+        }
         DropdownMenuItem(
             text = { Text(if (file.isInSafeFolder) "Restore out of Private Vault" else "Hide in Private Folders") },
             leadingIcon = { Icon(if (file.isInSafeFolder) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null) },
@@ -401,6 +446,13 @@ fun FileOverflowMenu(
             leadingIcon = { Icon(Icons.Rounded.Share, null) },
             onClick = { onDismiss(); onShare() }
         )
+        if (onFileInfo != null) {
+            DropdownMenuItem(
+                text = { Text("File info") },
+                leadingIcon = { Icon(Icons.Rounded.Info, null) },
+                onClick = { onDismiss(); onFileInfo() }
+            )
+        }
         DropdownMenuItem(
             text = { Text("Move to Trash (48h)", color = MaterialTheme.colorScheme.error) },
             leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
@@ -515,4 +567,260 @@ fun CreateDocumentDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+fun FolderPickerTransferDialog(
+    files: List<ManagedFile>,
+    isCopy: Boolean,
+    defaultRelDir: String = "",
+    listDirectories: suspend (String) -> List<FolderItem>,
+    onCreateFolder: (String, String, () -> Unit) -> Unit,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var browseRelDir by remember(files, isCopy) { mutableStateOf(defaultRelDir) }
+    var folderList by remember { mutableStateOf<List<FolderItem>>(emptyList()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var newSubName by remember { mutableStateOf("") }
+
+    LaunchedEffect(browseRelDir, refreshTick) {
+        folderList = listDirectories(browseRelDir)
+    }
+
+    val quickFolders = remember {
+        listOf(
+            "Download" to "Download",
+            "Documents" to "Documents",
+            "Music" to "Music",
+            "Pictures" to "Pictures",
+            "Movies" to "Movies",
+            "Converted" to "NANTEZFILES/Converted"
+        )
+    }
+
+    val actionWord = if (isCopy) "Copy" else "Move"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            val label = if (files.size == 1) "\"${files.first().name}\"" else "${files.size} items"
+            Text("$actionWord $label to Folder")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Destination: /${browseRelDir.ifBlank { "Root Storage" }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(quickFolders) { (chipLabel, relTarget) ->
+                        AssistChip(
+                            onClick = { browseRelDir = relTarget },
+                            label = { Text(chipLabel) }
+                        )
+                    }
+                }
+                if (browseRelDir.isNotBlank()) {
+                    TextButton(onClick = { browseRelDir = browseRelDir.substringBeforeLast('/', "") }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Up a folder")
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.height(190.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (folderList.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No subfolders here. Tap $actionWord Here or create a new folder below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    } else {
+                        items(folderList, key = { it.absolutePath }) { folder ->
+                            Surface(
+                                onClick = { browseRelDir = folder.relativePath },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newSubName,
+                        onValueChange = { newSubName = it },
+                        singleLine = true,
+                        label = { Text("New folder here") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = newSubName.isNotBlank(),
+                        onClick = {
+                            val created = newSubName.trim().replace("/", "_")
+                            onCreateFolder(browseRelDir, created) {
+                                browseRelDir = if (browseRelDir.isBlank()) created else "$browseRelDir/$created"
+                                newSubName = ""
+                                refreshTick++
+                            }
+                        }
+                    ) { Text("Add") }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(browseRelDir) },
+                modifier = Modifier.testTag(if (isCopy) "confirm_copy_folder_button" else "confirm_move_folder_button")
+            ) {
+                Text("$actionWord Here")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun FileInfoDialog(
+    file: ManagedFile,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var extraMeta by remember(file.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    LaunchedEffect(file.id) {
+        extraMeta = withContext(Dispatchers.IO) {
+            val extras = mutableListOf<Pair<String, String>>()
+            val ext = file.extension.lowercase(Locale.ROOT)
+            val diskPath = when {
+                !file.id.startsWith("content://") -> file.id
+                !file.uriString.startsWith("content://") -> file.uriString.removePrefix("file://")
+                else -> null
+            }
+            val diskFile = diskPath?.let(::File)?.takeIf { it.exists() }
+
+            if (ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")) {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                if (diskFile != null) {
+                    runCatching { BitmapFactory.decodeFile(diskFile.absolutePath, opts) }
+                } else {
+                    val uri = FileUtils.bestReadableUri(file)
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, opts)
+                        }
+                    }
+                }
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    extras.add("Resolution" to "${opts.outWidth} × ${opts.outHeight} px")
+                }
+            } else if (MediaFormats.isVideo(file) || MediaFormats.isAudio(file)) {
+                val retriever = MediaMetadataRetriever()
+                runCatching {
+                    when {
+                        diskFile != null -> retriever.setDataSource(diskFile.absolutePath)
+                        file.uriString.startsWith("content://") -> retriever.setDataSource(context, Uri.parse(file.uriString))
+                        file.mediaContentUri.startsWith("content://") -> retriever.setDataSource(context, Uri.parse(file.mediaContentUri))
+                    }
+                    val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (durMs > 0L) {
+                        val totalSec = (durMs / 1000L).toInt()
+                        val mins = totalSec / 60
+                        val secs = totalSec % 60
+                        extras.add("Duration" to String.format(Locale.US, "%02d:%02d", mins, secs))
+                    }
+                    val vw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val vh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    if (vw > 0 && vh > 0) {
+                        extras.add("Video size" to "${vw} × ${vh} px")
+                    }
+                }
+                runCatching { retriever.release() }
+            }
+            extras
+        }
+    }
+
+    val displayPath = remember(file) {
+        when {
+            file.relativePath.isNotBlank() -> "/${file.relativePath}"
+            !file.id.startsWith("content://") -> file.id
+            else -> file.uriString
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Info, null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text("File Info") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FileInfoRow("Name", file.name)
+                FileInfoRow(
+                    "Type",
+                    buildString {
+                        append(file.extension.uppercase(Locale.ROOT).ifBlank { "FILE" })
+                        if (file.mimeType.isNotBlank()) append(" (${file.mimeType})")
+                    }
+                )
+                FileInfoRow("Size", "${FileUtils.formatFileSize(file.sizeBytes)} (${file.sizeBytes} bytes)")
+                FileInfoRow("Category", file.category.label)
+                FileInfoRow("Folder", file.parentFolder.ifBlank { "Internal Storage" })
+                FileInfoRow("Location", displayPath)
+                FileInfoRow("Modified", FileUtils.formatDate(file.lastModified))
+                FileInfoRow("Starred", if (file.isStarred) "Yes" else "No")
+                if (file.sourceTag.isNotBlank()) {
+                    FileInfoRow("Source", file.sourceTag)
+                }
+                extraMeta.forEach { (k, v) ->
+                    FileInfoRow(k, v)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun FileInfoRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.height(4.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    }
 }

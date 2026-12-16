@@ -338,14 +338,22 @@ fun peekVideoCoverFromMemory(file: ManagedFile): Bitmap? {
     return videoThumbCache.get(cacheKey)
 }
 
+fun peekFullVideoCoverFromMemory(file: ManagedFile): Bitmap? {
+    val cacheKey = "${file.id}_${file.lastModified}"
+    return fullVideoCoverCache.get(cacheKey)?.takeIf { maxOf(it.width, it.height) >= 320 }
+        ?: videoThumbCache.get(cacheKey)?.takeIf { maxOf(it.width, it.height) >= 320 }
+}
+
 fun trimThumbnailCaches(level: Int) {
     when {
         level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
             videoThumbCache.evictAll()
+            fullVideoCoverCache.evictAll()
             pdfCoverCache.evictAll()
         }
         level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
             videoThumbCache.trimToSize(MAX_VIDEO_CACHE_KB / 2)
+            fullVideoCoverCache.trimToSize(MAX_FULL_VIDEO_CACHE_KB / 2)
             pdfCoverCache.trimToSize(MAX_PDF_CACHE_KB / 2)
         }
     }
@@ -397,22 +405,34 @@ suspend fun loadVideoCoverThumbnail(
     context: Context,
     file: ManagedFile,
     cacheKey: String = "${file.id}_${file.lastModified}",
-    maxDimPx: Int = 200
+    maxDimPx: Int = 200,
+    forFullscreen: Boolean = false
 ): Bitmap? = withContext(Dispatchers.IO) {
-    videoThumbCache.get(cacheKey)?.let { return@withContext it }
+    if (file.sizeBytes <= 0L) return@withContext null
+    if (forFullscreen) {
+        fullVideoCoverCache.get(cacheKey)?.let { return@withContext it }
+    } else {
+        videoThumbCache.get(cacheKey)?.let { return@withContext it }
+    }
 
-    // Fast path 1: small RGB_565 JPEG on internal cache (~1-2ms, no codec allocation)
+    // Fast path 1: small RGB_565 JPEG on internal cache for grid thumbnails
     val thumbFile = diskThumbFile(context, cacheKey)
-    decodeDiskThumb(thumbFile)?.let { cachedBmp ->
-        videoThumbCache.put(cacheKey, cachedBmp)
-        return@withContext cachedBmp
+    if (!forFullscreen) {
+        decodeDiskThumb(thumbFile)?.let { cachedBmp ->
+            videoThumbCache.put(cacheKey, cachedBmp)
+            return@withContext cachedBmp
+        }
     }
 
     thumbSemaphore.withPermit {
-        videoThumbCache.get(cacheKey)?.let { return@withPermit it }
-        decodeDiskThumb(thumbFile)?.let { cachedBmp ->
-            videoThumbCache.put(cacheKey, cachedBmp)
-            return@withPermit cachedBmp
+        if (forFullscreen) {
+            fullVideoCoverCache.get(cacheKey)?.let { return@withPermit it }
+        } else {
+            videoThumbCache.get(cacheKey)?.let { return@withPermit it }
+            decodeDiskThumb(thumbFile)?.let { cachedBmp ->
+                videoThumbCache.put(cacheKey, cachedBmp)
+                return@withPermit cachedBmp
+            }
         }
 
         val diskPath = when {
@@ -532,8 +552,12 @@ suspend fun loadVideoCoverThumbnail(
             } else {
                 scaled
             }
-            videoThumbCache.put(cacheKey, lowRamBmp)
-            saveDiskThumb(thumbFile, lowRamBmp)
+            if (forFullscreen) {
+                fullVideoCoverCache.put(cacheKey, lowRamBmp)
+            } else {
+                videoThumbCache.put(cacheKey, lowRamBmp)
+                saveDiskThumb(thumbFile, lowRamBmp)
+            }
             lowRamBmp
         } else {
             null
@@ -562,12 +586,17 @@ private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDe
 
 private const val MAX_PDF_CACHE_KB = 1536
 private const val MAX_VIDEO_CACHE_KB = 3072
+private const val MAX_FULL_VIDEO_CACHE_KB = 4096
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
 private val videoThumbCache = object : LruCache<String, Bitmap>(MAX_VIDEO_CACHE_KB) {
+    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+}
+
+private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VIDEO_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 

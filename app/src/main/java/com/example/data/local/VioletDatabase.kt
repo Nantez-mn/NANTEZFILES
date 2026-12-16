@@ -87,6 +87,9 @@ interface CachedFileDao {
     @Query("DELETE FROM cached_files WHERE isInSafeFolder = 0")
     suspend fun clearNonSafeFiles()
 
+    @Query("DELETE FROM cached_files WHERE sizeBytes <= 0")
+    suspend fun deleteZeroByteFiles()
+
     @Query("UPDATE cached_files SET isStarred = :starred WHERE id = :id")
     suspend fun setStarred(id: String, starred: Boolean)
 }

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.SortOption
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,11 +24,17 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_SCAN_TIME = longPreferencesKey("last_scan_time")
         val LINKED_TREES = stringSetPreferencesKey("linked_trees")
         val AUTO_RESCAN_ON_DELETE = booleanPreferencesKey("auto_rescan_on_delete")
+        val SORT_OPTION = stringPreferencesKey("sort_option")
     }
 
     val themeMode: Flow<AppThemeMode> = context.dataStore.data.map { prefs ->
         val stored = prefs[Keys.THEME_MODE] ?: AppThemeMode.DARK.name
         runCatching { AppThemeMode.valueOf(stored) }.getOrDefault(AppThemeMode.DARK)
+    }
+
+    val sortOption: Flow<SortOption> = context.dataStore.data.map { prefs ->
+        val stored = prefs[Keys.SORT_OPTION] ?: SortOption.DATE_DESC.name
+        runCatching { SortOption.valueOf(stored) }.getOrDefault(SortOption.DATE_DESC)
     }
 
     val safePinHash: Flow<String?> = context.dataStore.data.map { prefs ->
@@ -53,6 +60,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: AppThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setSortOption(option: SortOption) {
+        context.dataStore.edit { it[Keys.SORT_OPTION] = option.name }
     }
 
     suspend fun setSafePin(pin: String) {

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
 import com.example.media.AudioPlaybackController
 import com.example.media.AudioPlaybackState
+import com.example.ui.components.FolderPickerTransferDialog
 import com.example.ui.components.MediaFormats
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilterChip
@@ -162,6 +163,7 @@ fun VioletFilesApp(
     var editorTargetFileId by remember { mutableStateOf<String?>(null) }
     var editorNewKind by remember { mutableStateOf<EditorKind?>(null) }
     var editorTemplateId by remember { mutableStateOf<String?>(null) }
+    var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
     var promptedOnStartup by remember { mutableStateOf(false) }
     var promptedRuntimeMedia by remember { mutableStateOf(false) }
 
@@ -647,7 +649,14 @@ fun VioletFilesApp(
                             onCreateQuickDoc = { name, body -> viewModel.createQuickDocument(name, body) },
                             hasMiniAudioBar = audioState.currentFile != null,
                             activeAudioId = audioState.currentFile?.id,
-                            isAudioPlaying = audioState.isPlaying
+                            isAudioPlaying = audioState.isPlaying,
+                            onPlayAudio = { file, queue ->
+                                AudioPlaybackController.playAudio(context, file, queue, "All Tracks")
+                            },
+                            onCopyTo = { file -> pendingTransferDialog = listOf(file) to true },
+                            onMoveTo = { file -> pendingTransferDialog = listOf(file) to false },
+                            onBatchCopyTo = { files -> pendingTransferDialog = files to true },
+                            onBatchMoveTo = { files -> pendingTransferDialog = files to false }
                         )
                     }
 
@@ -706,7 +715,14 @@ fun VioletFilesApp(
                             onDeletePlaylist = viewModel::deletePlaylist,
                             onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
                             onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
-                            onMoveFilesToFolder = viewModel::moveFilesToFolder
+                            onMoveFilesToFolder = viewModel::moveFilesToFolder,
+                            onCopyFilesToFolder = viewModel::copyFilesToFolder,
+                            initialIsGrid = viewModel.getPersistedGridMode(
+                                key,
+                                browserScope is BrowserScope.Category &&
+                                    (browserScope.category == FileCategory.VIDEOS || browserScope.category == FileCategory.IMAGES)
+                            ),
+                            onGridModeChange = { isGrid -> viewModel.setPersistedGridMode(key, isGrid) }
                         )
                     }
 
@@ -726,7 +742,9 @@ fun VioletFilesApp(
                             onExportDownloads = viewModel::exportToDownloads,
                             onShareFile = ::shareFile,
                             onOpenExternal = ::openExternal,
-                            onDeleteFiles = viewModel::deleteFiles
+                            onDeleteFiles = viewModel::deleteFiles,
+                            onCopyTo = { file -> pendingTransferDialog = listOf(file) to true },
+                            onMoveTo = { file -> pendingTransferDialog = listOf(file) to false }
                         )
                     }
 
@@ -904,7 +922,9 @@ fun VioletFilesApp(
                                     if (nextSibling == null) {
                                         navController.popBackStack()
                                     }
-                                }
+                                },
+                                onCopyTo = { f -> pendingTransferDialog = listOf(f) to true },
+                                onMoveTo = { f -> pendingTransferDialog = listOf(f) to false }
                             )
                         }
                     }
@@ -934,6 +954,21 @@ fun VioletFilesApp(
                 if (false) Spacer(Modifier.height(outerPadding.calculateBottomPadding()))
                 }
             }
+        }
+
+        pendingTransferDialog?.let { (filesToTransfer, isCopy) ->
+            FolderPickerTransferDialog(
+                files = filesToTransfer,
+                isCopy = isCopy,
+                listDirectories = viewModel::listInternalDirectoriesAsync,
+                onCreateFolder = viewModel::createSubfolder,
+                onConfirm = { destRelDir ->
+                    if (isCopy) viewModel.copyFilesToFolder(filesToTransfer, destRelDir)
+                    else viewModel.moveFilesToFolder(filesToTransfer, destRelDir)
+                    pendingTransferDialog = null
+                },
+                onDismiss = { pendingTransferDialog = null }
+            )
         }
     }
 }

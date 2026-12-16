@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -92,7 +93,9 @@ import com.example.model.ManagedFile
 import com.example.model.SortOption
 import com.example.ui.FilesUiState
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.FileOverflowMenu
+import com.example.ui.components.FolderPickerTransferDialog
 import com.example.ui.components.ManagedFileRow
 import com.example.ui.components.MediaFormats
 import com.example.ui.components.NowPlayingDots4x5
@@ -141,22 +144,25 @@ fun FileBrowserScreen(
     onDeletePlaylist: (String) -> Unit = {},
     onAddTracksToPlaylist: (String, String, List<String>) -> Unit = { _, _, _ -> },
     onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
-    onMoveFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> }
+    onMoveFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> },
+    onCopyFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> },
+    initialIsGrid: Boolean? = null,
+    onGridModeChange: (Boolean) -> Unit = {}
 ) {
     var currentRelDir by remember(scope) { mutableStateOf("") }
     var dirRefreshTick by remember { mutableIntStateOf(0) }
     var showSortMenu by remember { mutableStateOf(false) }
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
+    var infoTargetFile by remember { mutableStateOf<ManagedFile?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
-    var pendingMoveFolderFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
+    var pendingTransferFolderFiles by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
     var pendingBatchPlaylistTracks by remember { mutableStateOf<List<ManagedFile>?>(null) }
 
     // Inline Search + Grid vs Align + Video Category Chips + Audio Playlists
     var browserQuery by remember(scope) { mutableStateOf("") }
-    var isGridView by remember(scope) {
-        mutableStateOf(scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES))
-    }
+    val defaultGrid = scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES)
+    var isGridView by remember(scope) { mutableStateOf(initialIsGrid ?: defaultGrid) }
     var selectedVideoCategory by remember(scope) { mutableStateOf("All") }
 
     val isAudioCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.AUDIO
@@ -363,7 +369,13 @@ fun FileBrowserScreen(
                             }
                         }
                         IconButton(
-                            onClick = { pendingMoveFolderFiles = selectedFiles },
+                            onClick = { pendingTransferFolderFiles = selectedFiles to true },
+                            modifier = Modifier.testTag("batch_copy_to_folder_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, "Copy selected to folder")
+                        }
+                        IconButton(
+                            onClick = { pendingTransferFolderFiles = selectedFiles to false },
                             modifier = Modifier.testTag("batch_move_to_folder_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move selected to folder")
@@ -422,7 +434,11 @@ fun FileBrowserScreen(
                     },
                     actions = {
                         IconButton(
-                            onClick = { isGridView = !isGridView },
+                            onClick = {
+                                val next = !isGridView
+                                isGridView = next
+                                onGridModeChange(next)
+                            },
                             modifier = Modifier.testTag("browser_layout_toggle")
                         ) {
                             Icon(
@@ -482,102 +498,113 @@ fun FileBrowserScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(innerPadding)
         ) {
-            // Audio All Tracks vs Playlists tabs
+            // Pinned Audio All Tracks vs Playlists tabs (remains stationary while tracks scroll underneath)
             if (isAudioCategoryScreen) {
-                item {
-                    SecondaryTabRow(selectedTabIndex = audioSectionTab) {
-                        Tab(
-                            selected = audioSectionTab == 0,
-                            onClick = {
-                                audioSectionTab = 0
-                                openedPlaylistId = null
-                            },
-                            text = { Text("All Tracks (${baseFiles.size})") },
-                            icon = { Icon(Icons.Rounded.MusicNote, null, modifier = Modifier.size(18.dp)) }
-                        )
-                        Tab(
-                            selected = audioSectionTab == 1,
-                            onClick = { audioSectionTab = 1 },
-                            text = { Text("Playlists (${uiState.playlists.size})") },
-                            icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(18.dp)) }
-                        )
-                    }
-                }
-            }
-
-            // Inline Search inside browser
-            if (!isAudioCategoryScreen || audioSectionTab == 0) {
-                item {
-                    OutlinedTextField(
-                        value = browserQuery,
-                        onValueChange = { browserQuery = it },
-                        placeholder = {
-                            Text(
-                                if (isVideoCategoryScreen) "Search videos by name or folder…"
-                                else "Search in $title…"
-                            )
+                SecondaryTabRow(selectedTabIndex = audioSectionTab) {
+                    Tab(
+                        selected = audioSectionTab == 0,
+                        onClick = {
+                            audioSectionTab = 0
+                            openedPlaylistId = null
                         },
-                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                        trailingIcon = {
-                            if (browserQuery.isNotEmpty()) {
-                                IconButton(onClick = { browserQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, "Clear search")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("browser_search_input")
+                        text = { Text("All Tracks (${baseFiles.size})") },
+                        icon = { Icon(Icons.Rounded.MusicNote, null, modifier = Modifier.size(18.dp)) }
+                    )
+                    Tab(
+                        selected = audioSectionTab == 1,
+                        onClick = { audioSectionTab = 1 },
+                        text = { Text("Playlists (${uiState.playlists.size})") },
+                        icon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(18.dp)) }
                     )
                 }
             }
 
-            // Auto-detected Video top folders / category filter chips
+            // Pinned Search bar inside browser (stays intact on scroll)
+            if (!isAudioCategoryScreen || audioSectionTab == 0) {
+                OutlinedTextField(
+                    value = browserQuery,
+                    onValueChange = { browserQuery = it },
+                    placeholder = {
+                        Text(
+                            if (isVideoCategoryScreen) "Search videos by name or folder…"
+                            else "Search in $title…"
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    trailingIcon = {
+                        if (browserQuery.isNotEmpty()) {
+                            IconButton(onClick = { browserQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("browser_search_input")
+                )
+            }
+
+            // Pinned Auto-detected Video top folders / category filter chips
             if (isVideoCategoryScreen && videoCategories.isNotEmpty()) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(videoCategories) { cat ->
-                            FilterChip(
-                                selected = selectedVideoCategory == cat,
-                                onClick = { selectedVideoCategory = cat },
-                                label = { Text(cat) }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(videoCategories) { cat ->
+                        FilterChip(
+                            selected = selectedVideoCategory == cat,
+                            onClick = { selectedVideoCategory = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                }
+            }
+
+            // Pinned Folders breadcrumb row
+            if (scope is BrowserScope.InternalStorage) {
+                val parts = if (currentRelDir.isBlank()) emptyList() else currentRelDir.split("/")
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        AssistChip(
+                            onClick = { currentRelDir = "" },
+                            label = { Text("Folders") }
+                        )
+                    }
+                    parts.forEachIndexed { idx, segment ->
+                        item {
+                            val targetPath = parts.take(idx + 1).joinToString("/")
+                            AssistChip(
+                                onClick = { currentRelDir = targetPath },
+                                label = { Text(segment) }
                             )
                         }
                     }
                 }
             }
 
-            if (scope is BrowserScope.InternalStorage) {
-                item {
-                    val parts = if (currentRelDir.isBlank()) emptyList() else currentRelDir.split("/")
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item {
-                            AssistChip(
-                                onClick = { currentRelDir = "" },
-                                label = { Text("Folders") }
-                            )
-                        }
-                        parts.forEachIndexed { idx, segment ->
-                            item {
-                                val targetPath = parts.take(idx + 1).joinToString("/")
-                                AssistChip(
-                                    onClick = { currentRelDir = targetPath },
-                                    label = { Text(segment) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 8.dp,
+                    bottom = if (activeAudioId != null) 104.dp else 20.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
 
             if (subDirectories.isNotEmpty()) {
                 items(subDirectories, key = { "dir_${it.absolutePath}" }) { folder ->
@@ -704,7 +731,6 @@ fun FileBrowserScreen(
                                     if (resolvedTracks.isNotEmpty()) {
                                         IconButton(onClick = {
                                             onPlayAudioWithQueue(resolvedTracks.first(), resolvedTracks, playlist.name)
-                                            onPreviewFile(resolvedTracks.first())
                                         }) {
                                             Icon(Icons.Rounded.PlayArrow, "Play playlist", tint = MaterialTheme.colorScheme.primary)
                                         }
@@ -768,7 +794,6 @@ fun FileBrowserScreen(
                                 if (playlistTracks.isNotEmpty()) {
                                     Button(onClick = {
                                         onPlayAudioWithQueue(playlistTracks.first(), playlistTracks, openedPlaylist.name)
-                                        onPreviewFile(playlistTracks.first())
                                     }) {
                                         Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -812,7 +837,6 @@ fun FileBrowserScreen(
                                     isAudioPlaying = isAudioPlaying,
                                     onClick = {
                                         onPlayAudioWithQueue(track, playlistTracks, openedPlaylist.name)
-                                        onPreviewFile(track)
                                     },
                                     onLongClick = { onToggleSelect(track.id) },
                                     onPreview = {
@@ -829,6 +853,9 @@ fun FileBrowserScreen(
                                     onOpenExternal = { onOpenExternal(track) },
                                     onDelete = { pendingDeleteList = listOf(track) },
                                     onAddToPlaylist = { addToPlaylistTargetFile = track },
+                                    onCopyTo = { pendingTransferFolderFiles = listOf(track) to true },
+                                    onMoveTo = { pendingTransferFolderFiles = listOf(track) to false },
+                                    onFileInfo = { infoTargetFile = track },
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
@@ -886,10 +913,16 @@ fun FileBrowserScreen(
                                     } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
                                         val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
                                         onPlayAudioWithQueue(file, audioQueue, "All Tracks")
-                                        onPreviewFile(file)
                                     } else {
                                         onPreviewFile(file)
                                     }
+                                },
+                                onPreview = {
+                                    if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
+                                        val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
+                                        onPlayAudioWithQueue(file, audioQueue, "All Tracks")
+                                    }
+                                    onPreviewFile(file)
                                 },
                                 onLongClick = { onToggleSelect(file.id) },
                                 onEdit = { onEditFile(file) },
@@ -902,6 +935,9 @@ fun FileBrowserScreen(
                                 onOpenExternal = { onOpenExternal(file) },
                                 onDelete = { pendingDeleteList = listOf(file) },
                                 onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null,
+                                onCopyTo = { pendingTransferFolderFiles = listOf(file) to true },
+                                onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
+                                onFileInfo = { infoTargetFile = file },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -926,7 +962,6 @@ fun FileBrowserScreen(
                             } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
                                 val audioQueue = displayedFiles.filter { MediaFormats.isAudio(it) }
                                 onPlayAudioWithQueue(file, audioQueue, "All Tracks")
-                                onPreviewFile(file)
                             } else {
                                 onPreviewFile(file)
                             }
@@ -948,9 +983,13 @@ fun FileBrowserScreen(
                         onShare = { onShareFile(file) },
                         onOpenExternal = { onOpenExternal(file) },
                         onDelete = { pendingDeleteList = listOf(file) },
-                        onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null
+                        onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null,
+                        onCopyTo = { pendingTransferFolderFiles = listOf(file) to true },
+                        onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
+                        onFileInfo = { infoTargetFile = file }
                     )
                 }
+            }
             }
         }
     }
@@ -1159,89 +1198,33 @@ fun FileBrowserScreen(
             }
         )
     }
-    pendingMoveFolderFiles?.let { filesToMove ->
-        var browseRelDir by remember { mutableStateOf(if (scope is BrowserScope.Category && scope.category == FileCategory.AUDIO) "Music" else "") }
-        var folderList by remember { mutableStateOf<List<FolderItem>>(emptyList()) }
-        var refreshTick by remember { mutableIntStateOf(0) }
-        var newSubName by remember { mutableStateOf("") }
+    infoTargetFile?.let { target ->
+        FileInfoDialog(
+            file = target,
+            onDismiss = { infoTargetFile = null }
+        )
+    }
 
-        LaunchedEffect(browseRelDir, refreshTick) {
-            folderList = listDirectories(browseRelDir)
-        }
-
-        AlertDialog(
-            onDismissRequest = { pendingMoveFolderFiles = null },
-            title = { Text("Move ${filesToMove.size} item(s) to Folder") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Destination: /${browseRelDir.ifBlank { "Root Storage" }}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (browseRelDir.isNotBlank()) {
-                        TextButton(onClick = { browseRelDir = browseRelDir.substringBeforeLast('/', "") }) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Up a folder")
-                        }
-                    }
-                    LazyColumn(
-                        modifier = Modifier.height(210.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(folderList, key = { it.absolutePath }) { folder ->
-                            Surface(
-                                onClick = { browseRelDir = folder.relativePath },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newSubName,
-                            onValueChange = { newSubName = it },
-                            singleLine = true,
-                            label = { Text("New folder here") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = newSubName.isNotBlank(),
-                            onClick = {
-                                val created = newSubName.trim().replace("/", "_")
-                                onCreateFolder(browseRelDir, created) {
-                                    browseRelDir = if (browseRelDir.isBlank()) created else "$browseRelDir/$created"
-                                    newSubName = ""
-                                    refreshTick++
-                                }
-                            }
-                        ) { Text("Add") }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onMoveFilesToFolder(filesToMove, browseRelDir)
-                    pendingMoveFolderFiles = null
-                }) { Text("Move Here") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingMoveFolderFiles = null }) { Text("Cancel") }
+    pendingTransferFolderFiles?.let { (filesToTransfer, isCopy) ->
+        val defaultDir = remember(scope, currentRelDir) {
+            when {
+                scope is BrowserScope.InternalStorage -> currentRelDir
+                scope is BrowserScope.Category && scope.category == FileCategory.AUDIO -> "Music"
+                else -> ""
             }
+        }
+        FolderPickerTransferDialog(
+            files = filesToTransfer,
+            isCopy = isCopy,
+            defaultRelDir = defaultDir,
+            listDirectories = listDirectories,
+            onCreateFolder = onCreateFolder,
+            onConfirm = { destRelDir ->
+                if (isCopy) onCopyFilesToFolder(filesToTransfer, destRelDir)
+                else onMoveFilesToFolder(filesToTransfer, destRelDir)
+                pendingTransferFolderFiles = null
+            },
+            onDismiss = { pendingTransferFolderFiles = null }
         )
     }
 
@@ -1323,6 +1306,7 @@ private fun BrowserGridFileCard(
     isActivePlayingTrack: Boolean = false,
     isAudioPlaying: Boolean = false,
     onClick: () -> Unit,
+    onPreview: () -> Unit = onClick,
     onLongClick: () -> Unit,
     onEdit: () -> Unit,
     onConvert: () -> Unit,
@@ -1334,6 +1318,9 @@ private fun BrowserGridFileCard(
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
     onAddToPlaylist: (() -> Unit)? = null,
+    onCopyTo: (() -> Unit)? = null,
+    onMoveTo: (() -> Unit)? = null,
+    onFileInfo: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1413,7 +1400,7 @@ private fun BrowserGridFileCard(
                         file = file,
                         expanded = menuExpanded,
                         onDismiss = { menuExpanded = false },
-                        onPreview = onClick,
+                        onPreview = onPreview,
                         onEdit = onEdit,
                         onConvert = onConvert,
                         onToggleStar = onToggleStar,
@@ -1423,7 +1410,10 @@ private fun BrowserGridFileCard(
                         onShare = onShare,
                         onOpenExternal = onOpenExternal,
                         onDelete = onDelete,
-                        onAddToPlaylist = onAddToPlaylist
+                        onAddToPlaylist = onAddToPlaylist,
+                        onCopyTo = onCopyTo,
+                        onMoveTo = onMoveTo,
+                        onFileInfo = onFileInfo
                     )
                 }
             }

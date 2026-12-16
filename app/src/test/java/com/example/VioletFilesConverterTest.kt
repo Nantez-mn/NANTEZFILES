@@ -398,5 +398,29 @@ class VioletFilesConverterTest {
         assertTrue(videoBgState.backgroundVideoPlay)
         assertTrue(videoBgState.autoScrollVideo)
     }
+
+    @Test
+    fun `zero byte filter, transfer result, and enum name persistence behave cleanly`() {
+        assertTrue(FileRepository.isZeroByteFile(0L))
+        assertTrue(FileRepository.isZeroByteFile(-5L))
+        assertFalse(FileRepository.isZeroByteFile(1L))
+        assertFalse(FileRepository.isZeroByteFile(4096L))
+
+        val transfer = FileRepository.TransferResult(
+            transferredCount = 2,
+            alreadyInTargetCount = 1,
+            failedCount = 0,
+            targetLabel = "Download/Converted"
+        )
+        assertEquals(2, transfer.transferredCount)
+        assertEquals(1, transfer.alreadyInTargetCount)
+        assertEquals("Download/Converted", transfer.targetLabel)
+
+        val restoredSort = runCatching { com.example.model.SortOption.valueOf("NAME_DESC") }.getOrNull()
+        assertEquals(com.example.model.SortOption.NAME_DESC, restoredSort)
+
+        val restoredMode = runCatching { com.example.media.PlaybackPlayMode.valueOf("SHUFFLE") }.getOrNull()
+        assertEquals(com.example.media.PlaybackPlayMode.SHUFFLE, restoredMode)
+    }
 }
 
