@@ -87,6 +87,9 @@ interface CachedFileDao {
     @Query("DELETE FROM cached_files WHERE isInSafeFolder = 0")
     suspend fun clearNonSafeFiles()
 
+    @Query("SELECT * FROM cached_files WHERE sizeBytes <= 0")
+    suspend fun getZeroByteFiles(): List<CachedFileEntity>
+
     @Query("DELETE FROM cached_files WHERE sizeBytes <= 0")
     suspend fun deleteZeroByteFiles()
 

@@ -424,5 +424,69 @@ class VioletFilesConverterTest {
 
         assertEquals("application/vnd.android.package-archive", FileUtils.inferMimeType("nantezfiles_update.apk"))
     }
+
+    @Test
+    fun `media preloader computes 3 back and 5 front indices without duplicates`() {
+        assertEquals(3, com.example.media.MEDIA_PRELOAD_BACK_COUNT)
+        assertEquals(5, com.example.media.MEDIA_PRELOAD_FRONT_COUNT)
+
+        // Middle of list: index 4 in 15 items -> +1(5), -1(3), +2(6), -2(2), +3(7), -3(1), +4(8), +5(9)
+        val middle = com.example.media.computeMediaPreloadIndices(
+            currentIndex = 4,
+            listSize = 15
+        )
+        assertEquals(listOf(5, 3, 6, 2, 7, 1, 8, 9), middle)
+        assertEquals(8, middle.toSet().size)
+        assertFalse(middle.contains(4))
+
+        // Start of list: index 0 in 10 items -> +1..+5 only
+        assertEquals(
+            listOf(1, 2, 3, 4, 5),
+            com.example.media.computeMediaPreloadIndices(0, 10)
+        )
+
+        // End of list: index 9 in 10 items -> -1..-3 only
+        assertEquals(
+            listOf(8, 7, 6),
+            com.example.media.computeMediaPreloadIndices(9, 10)
+        )
+
+        // Edge cases
+        assertTrue(com.example.media.computeMediaPreloadIndices(0, 1).isEmpty())
+        assertTrue(com.example.media.computeMediaPreloadIndices(-1, 5).isEmpty())
+    }
+
+    @Test
+    fun `per-scope sorting operates independently and FilesUiState resolves section sort keys`() {
+        val f1 = com.example.model.ManagedFile(
+            id = "/tmp/b.mp4", name = "b.mp4", extension = "mp4", mimeType = "video/mp4",
+            sizeBytes = 500L, lastModified = 200L, uriString = "file:///tmp/b.mp4",
+            parentFolder = "Movies", relativePath = "Movies/b.mp4",
+            category = FileCategory.VIDEOS, origin = com.example.model.FileOrigin.EXTERNAL_STORAGE
+        )
+        val f2 = f1.copy(id = "/tmp/a.mp4", name = "a.mp4", sizeBytes = 9000L, lastModified = 100L)
+        val f3 = f1.copy(id = "/tmp/c.mp4", name = "c.mp4", sizeBytes = 100L, lastModified = 300L)
+
+        val state = com.example.ui.FilesUiState(
+            sortOption = com.example.model.SortOption.DATE_DESC,
+            scopeSorts = mapOf(
+                "VIDEOS" to com.example.model.SortOption.SIZE_DESC,
+                "IMAGES" to com.example.model.SortOption.NAME_ASC
+            )
+        )
+        assertEquals(com.example.model.SortOption.SIZE_DESC, state.sortForScope("VIDEOS"))
+        assertEquals(com.example.model.SortOption.NAME_ASC, state.sortForScope("IMAGES"))
+        assertEquals(com.example.model.SortOption.DATE_DESC, state.sortForScope("AUDIO"))
+
+        val videoSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f2, f3), state.sortForScope("VIDEOS"), 42L)
+        assertEquals(listOf("a.mp4", "b.mp4", "c.mp4"), videoSorted.map { it.name })
+
+        val nameSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f3, f2), state.sortForScope("IMAGES"), 42L)
+        assertEquals(listOf("a.mp4", "b.mp4", "c.mp4"), nameSorted.map { it.name })
+
+        val dateSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f2, f3), state.sortForScope("AUDIO"), 42L)
+        assertEquals(listOf("c.mp4", "b.mp4", "a.mp4"), dateSorted.map { it.name })
+    }
 }
+
 

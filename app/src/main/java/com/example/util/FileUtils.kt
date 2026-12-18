@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -143,20 +144,54 @@ object FileUtils {
     }
 
     fun resolveSharableUri(context: Context, file: ManagedFile): Uri {
-        if (file.uriString.startsWith("content://")) {
-            return Uri.parse(file.uriString)
-        }
-        val rawPath = file.uriString.removePrefix("file://")
-        val javaFile = File(rawPath)
-        return runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", javaFile)
-        }.getOrElse { err ->
-            if (file.mediaContentUri.startsWith("content://")) {
-                Uri.parse(file.mediaContentUri)
-            } else {
-                throw err
+        val authority = "${context.packageName}.fileprovider"
+        val diskCandidates = listOfNotNull(
+            file.uriString.takeIf { it.isNotBlank() && !it.startsWith("content://") }?.removePrefix("file://"),
+            file.id.takeIf { it.isNotBlank() && !it.startsWith("content://") }
+        ).distinct()
+
+        for (path in diskCandidates) {
+            val javaFile = File(path)
+            if (javaFile.exists() && javaFile.isFile && javaFile.canRead()) {
+                val fpUri = runCatching { FileProvider.getUriForFile(context, authority, javaFile) }.getOrNull()
+                if (fpUri != null) return fpUri
             }
         }
+
+        val contentCandidate = file.uriString.takeIf { it.startsWith("content://") }
+            ?: file.mediaContentUri.takeIf { it.startsWith("content://") }
+        if (contentCandidate != null) {
+            val contentUri = Uri.parse(contentCandidate)
+            val stagedFile = copyToShareCache(context, contentUri, file)
+            if (stagedFile != null) {
+                val fpUri = runCatching { FileProvider.getUriForFile(context, authority, stagedFile) }.getOrNull()
+                if (fpUri != null) return fpUri
+            }
+            return contentUri
+        }
+
+        val fallbackPath = file.uriString.removePrefix("file://").ifBlank { file.id }
+        return FileProvider.getUriForFile(context, authority, File(fallbackPath))
+    }
+
+    private fun copyToShareCache(context: Context, sourceUri: Uri, file: ManagedFile): File? {
+        return runCatching {
+            val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+            val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
+            shareDir.listFiles()?.forEach { old ->
+                if (old.lastModified() < cutoff) old.delete()
+            }
+            val rawName = file.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "shared_file" }
+            val hasExt = rawName.contains('.') && rawName.substringAfterLast('.').isNotBlank()
+            val safeName = if (hasExt || file.extension.isBlank()) rawName else "$rawName.${file.extension}"
+            val outFile = File(shareDir, safeName)
+            context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                outFile.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            } ?: return null
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        }.getOrNull()
     }
 
     fun openExternally(context: Context, file: ManagedFile): Result<Unit> = runCatching {
@@ -164,7 +199,9 @@ object FileUtils {
         val effectiveMime = if (getExtension(file.name) == "apk") {
             "application/vnd.android.package-archive"
         } else {
-            file.mimeType.ifBlank { inferMimeType(file.name) }
+            file.mimeType.takeIf {
+                it.isNotBlank() && it != "*/*" && it != "application/octet-stream"
+            } ?: inferMimeType(file.name)
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, effectiveMime)
@@ -174,21 +211,26 @@ object FileUtils {
             context.startActivity(intent)
         } else {
             context.startActivity(Intent.createChooser(intent, "Open ${file.name}").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             })
         }
     }
 
     fun shareFile(context: Context, file: ManagedFile): Result<Unit> = runCatching {
         val uri = resolveSharableUri(context, file)
+        val effectiveMime = file.mimeType.takeIf {
+            it.isNotBlank() && it != "*/*" && it != "application/octet-stream"
+        } ?: inferMimeType(file.name)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = file.mimeType
+            type = effectiveMime
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, file.name)
+            clipData = ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Share ${file.name}").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        val chooser = Intent.createChooser(intent, "Share ${file.name}").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
     }
 }

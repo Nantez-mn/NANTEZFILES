@@ -88,6 +88,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -158,14 +159,15 @@ fun VioletFilesApp(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var previewTargetId by remember { mutableStateOf<String?>(null) }
+    var previewTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activePreviewSortScopeKey by rememberSaveable { mutableStateOf("HOME") }
     var mediaStudioInitialCutFile by remember { mutableStateOf<ManagedFile?>(null) }
-    var editorTargetFileId by remember { mutableStateOf<String?>(null) }
-    var editorNewKind by remember { mutableStateOf<EditorKind?>(null) }
-    var editorTemplateId by remember { mutableStateOf<String?>(null) }
+    var editorTargetFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
+    var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
-    var promptedOnStartup by remember { mutableStateOf(false) }
-    var promptedRuntimeMedia by remember { mutableStateOf(false) }
+    var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
+    var promptedRuntimeMedia by rememberSaveable { mutableStateOf(false) }
 
     // Android 11+ All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher
     val manageAllFilesLauncher = rememberLauncherForActivityResult(
@@ -221,7 +223,18 @@ fun VioletFilesApp(
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            scope.launch {
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+    }
+
+    LaunchedEffect(snackbarHostState.currentSnackbarData) {
+        val current = snackbarHostState.currentSnackbarData
+        if (current != null) {
+            kotlinx.coroutines.delay(1800L)
+            current.dismiss()
         }
     }
 
@@ -614,6 +627,9 @@ fun VioletFilesApp(
                     modifier = Modifier.padding(bottom = 0.dp)
                 ) {
                     composable(ROUTE_HOME) {
+                        LaunchedEffect(Unit) {
+                            activePreviewSortScopeKey = "HOME"
+                        }
                         FilesHomeScreen(
                             uiState = uiState,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -665,6 +681,9 @@ fun VioletFilesApp(
                         arguments = listOf(navArgument("scopeKey") { type = NavType.StringType })
                     ) { backStackEntry ->
                         val key = backStackEntry.arguments?.getString("scopeKey") ?: "RECENT"
+                        LaunchedEffect(key) {
+                            activePreviewSortScopeKey = key
+                        }
                         val browserScope = when (key) {
                             "RECENT" -> BrowserScope.RecentAll
                             "STARRED" -> BrowserScope.Starred
@@ -672,16 +691,18 @@ fun VioletFilesApp(
                             else -> runCatching { BrowserScope.Category(FileCategory.valueOf(key)) }
                                 .getOrDefault(BrowserScope.RecentAll)
                         }
+                        val currentScopeSort = uiState.sortForScope(key)
                         FileBrowserScreen(
                             scope = browserScope,
                             uiState = uiState,
+                            currentSortOption = currentScopeSort,
                             listDirectories = viewModel::listInternalDirectoriesAsync,
                             onBack = {
                                 viewModel.clearSelection()
                                 navController.popBackStack()
                             },
                             onOpenSecretSafe = { navController.navigate(ROUTE_SAFE) },
-                            onSortChange = viewModel::setSortOption,
+                            onSortChange = { opt -> viewModel.setSortOption(opt, key) },
                             onToggleSelect = viewModel::toggleSelection,
                             onSelectAll = viewModel::selectAll,
                             onClearSelection = viewModel::clearSelection,
@@ -867,29 +888,54 @@ fun VioletFilesApp(
                             LaunchedEffect(Unit) { navController.popBackStack() }
                         } else {
                             val imageExtensions = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
-                            val playlist = remember(target.id, uiState.files, uiState.safeFiles, audioState.currentFile?.id, audioState.playlist) {
+                            val previewSort = uiState.sortForScope(activePreviewSortScopeKey)
+                            val playlist = remember(
+                                target.id,
+                                uiState.files,
+                                uiState.safeFiles,
+                                audioState.currentFile?.id,
+                                audioState.playlist,
+                                previewSort,
+                                uiState.randomSeed
+                            ) {
                                 when {
                                     target.isInSafeFolder -> uiState.safeFiles
                                     MediaFormats.isAudio(target) -> {
                                         if (audioState.currentFile?.id == target.id && audioState.playlist.isNotEmpty()) {
                                             audioState.playlist
                                         } else {
-                                            uiState.files.filter { MediaFormats.isAudio(it) }
+                                            FilesViewModel.sortFiles(
+                                                uiState.files.filter { MediaFormats.isAudio(it) },
+                                                previewSort,
+                                                uiState.randomSeed
+                                            )
                                         }
                                     }
                                     MediaFormats.isVideo(target) -> {
                                         if (audioState.isVideo && audioState.currentFile?.id == target.id && audioState.playlist.isNotEmpty()) {
                                             audioState.playlist
                                         } else {
-                                            uiState.files.filter { MediaFormats.isVideo(it) }
+                                            FilesViewModel.sortFiles(
+                                                uiState.files.filter { MediaFormats.isVideo(it) },
+                                                previewSort,
+                                                uiState.randomSeed
+                                            )
                                         }
                                     }
                                     target.category == FileCategory.IMAGES || target.extension.lowercase() in imageExtensions -> {
-                                        uiState.files.filter {
-                                            it.category == FileCategory.IMAGES || it.extension.lowercase() in imageExtensions
-                                        }
+                                        FilesViewModel.sortFiles(
+                                            uiState.files.filter {
+                                                it.category == FileCategory.IMAGES || it.extension.lowercase() in imageExtensions
+                                            },
+                                            previewSort,
+                                            uiState.randomSeed
+                                        )
                                     }
-                                    else -> uiState.files.filter { it.category == target.category }
+                                    else -> FilesViewModel.sortFiles(
+                                        uiState.files.filter { it.category == target.category },
+                                        previewSort,
+                                        uiState.randomSeed
+                                    )
                                 }
                             }
                             FilePreviewScreen(
@@ -1061,10 +1107,10 @@ private fun MiniAudioPlayerBar(
                     Text(
                         text = state.artist.ifBlank {
                             when {
-                                state.isVideo && state.isPlaying -> "Video playing · Tap to watch"
-                                state.isVideo -> "Video paused · Tap to resume"
-                                state.isPlaying -> "Playing in background · Tap for EQ"
-                                else -> "Paused · Tap to open"
+                                state.isVideo && state.isPlaying -> "Playing Video"
+                                state.isVideo -> "Paused Video"
+                                state.isPlaying -> "Playing Audio"
+                                else -> "Paused"
                             }
                         },
                         style = MaterialTheme.typography.bodySmall,

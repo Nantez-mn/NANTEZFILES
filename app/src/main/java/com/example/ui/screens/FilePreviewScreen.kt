@@ -14,6 +14,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +55,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
@@ -83,15 +85,19 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -113,6 +119,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.example.converter.ArchiveEntryInfo
 import com.example.converter.ConversionFormat
 import com.example.converter.DocxBlock
@@ -352,7 +360,7 @@ fun FilePreviewScreen(
                             modifier = Modifier.testTag("preview_more_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MoreHoriz,
+                                imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = "More controls",
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -392,15 +400,18 @@ fun FilePreviewScreen(
                     }
                     val hasPrevPhoto = currentPhotoIdx > 0
                     val hasNextPhoto = currentPhotoIdx in 0 until siblingPlaylist.lastIndex
-                    val lowRamPhoto = remember(context) {
-                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                        am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 96
-                    }
-                    val targetPhotoSize = remember(lowRamPhoto) {
-                        if (lowRamPhoto) Size(2400, 2400) else Size.ORIGINAL
+                    val targetPhotoSize = Size.ORIGINAL
+                    var zoomScale by remember(file.id) { mutableFloatStateOf(1f) }
+                    var panOffset by remember(file.id) { mutableStateOf(Offset.Zero) }
+                    val photoGestureScope = rememberCoroutineScope()
+
+                    fun clampPan(offset: Offset, scale: Float, widthPx: Float, heightPx: Float): Offset {
+                        val maxX = ((widthPx * (scale - 1f)) / 2f).coerceAtLeast(0f)
+                        val maxY = ((heightPx * (scale - 1f)) / 2f).coerceAtLeast(0f)
+                        return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
                     }
 
-                    LaunchedEffect(file.id, currentPhotoIdx, siblingPlaylist, targetPhotoSize) {
+                    LaunchedEffect(file.id, currentPhotoIdx, siblingPlaylist) {
                         val loader = Coil.imageLoader(context)
                         listOfNotNull(
                             siblingPlaylist.getOrNull(currentPhotoIdx + 1),
@@ -411,7 +422,8 @@ fun FilePreviewScreen(
                                     .data(FileUtils.bestReadableUri(adj))
                                     .size(targetPhotoSize)
                                     .precision(Precision.EXACT)
-                                    .allowHardware(false)
+                                    .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                    .allowRgb565(false)
                                     .build()
                             )
                         }
@@ -421,24 +433,67 @@ fun FilePreviewScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .clipToBounds()
                             .pointerInput(file.id, siblingPlaylist) {
                                 val touchSlop = viewConfiguration.touchSlop
+                                var lastTapMs = 0L
+                                var singleTapJob: Job? = null
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                    val hThreshold = minOf(widthPx * 0.055f, 36.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
+                                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                                    val hThreshold = maxOf(widthPx * 0.14f, 52.dp.toPx()).coerceAtLeast(touchSlop * 2f)
                                     var accumDx = 0f
                                     var accumDy = 0f
                                     var moved = false
+                                    var wasMultiTouch = false
                                     var didTriggerSwipe = false
                                     while (true) {
                                         val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            if (!moved && !change.isConsumed) {
-                                                photoControlsVisible = !photoControlsVisible
-                                                if (photoControlsVisible) photoInteractTick++
-                                            } else if (!didTriggerSwipe && abs(accumDx) > abs(accumDy)) {
+                                        val activePointers = event.changes.filter { it.pressed }
+                                        if (activePointers.size >= 2) {
+                                            wasMultiTouch = true
+                                            moved = true
+                                            val zoomDelta = event.calculateZoom()
+                                            val panDelta = event.calculatePan()
+                                            val nextScale = (zoomScale * zoomDelta).coerceIn(1f, 5f)
+                                            if (nextScale <= 1.02f) {
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                            } else {
+                                                zoomScale = nextScale
+                                                panOffset = clampPan(panOffset + panDelta, nextScale, widthPx, heightPx)
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                            continue
+                                        }
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        if (event.changes.none { it.pressed }) {
+                                            if (!moved && !wasMultiTouch && !didTriggerSwipe && !change.isConsumed) {
+                                                val nowMs = System.currentTimeMillis()
+                                                if (nowMs - lastTapMs <= 280L) {
+                                                    singleTapJob?.cancel()
+                                                    singleTapJob = null
+                                                    lastTapMs = 0L
+                                                    if (zoomScale > 1.15f) {
+                                                        zoomScale = 1f
+                                                        panOffset = Offset.Zero
+                                                    } else {
+                                                        zoomScale = 2.5f
+                                                        panOffset = Offset.Zero
+                                                    }
+                                                } else {
+                                                    lastTapMs = nowMs
+                                                    singleTapJob?.cancel()
+                                                    singleTapJob = photoGestureScope.launch {
+                                                        delay(280L)
+                                                        photoControlsVisible = !photoControlsVisible
+                                                        if (photoControlsVisible) photoInteractTick++
+                                                    }
+                                                }
+                                            } else if (zoomScale <= 1.05f && !wasMultiTouch && !didTriggerSwipe && abs(accumDx) > abs(accumDy) * 1.2f) {
                                                 if (accumDx <= -hThreshold && hasNextPhoto) {
                                                     onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
                                                 } else if (accumDx >= hThreshold && hasPrevPhoto) {
@@ -453,7 +508,12 @@ fun FilePreviewScreen(
                                         if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
                                             moved = true
                                         }
-                                        if (moved && abs(accumDx) > abs(accumDy) * 1.15f) {
+                                        if (zoomScale > 1.05f) {
+                                            if (moved) {
+                                                panOffset = clampPan(panOffset + delta, zoomScale, widthPx, heightPx)
+                                                change.consume()
+                                            }
+                                        } else if (!wasMultiTouch && moved && abs(accumDx) > abs(accumDy) * 1.4f) {
                                             change.consume()
                                             if (!didTriggerSwipe) {
                                                 if (accumDx <= -hThreshold && hasNextPhoto) {
@@ -475,7 +535,8 @@ fun FilePreviewScreen(
                                 .data(FileUtils.bestReadableUri(file))
                                 .size(targetPhotoSize)
                                 .precision(Precision.EXACT)
-                                .allowHardware(false)
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowRgb565(false)
                                 .crossfade(false)
                                 .build(),
                             contentDescription = file.name,
@@ -484,8 +545,14 @@ fun FilePreviewScreen(
                             colorFilter = colorFilter,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(12.dp)
-                                .clip(RoundedCornerShape(18.dp))
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                    translationY = panOffset.y
+                                }
+                                .padding(if (zoomScale > 1.05f) 0.dp else 10.dp)
+                                .clip(RoundedCornerShape(if (zoomScale > 1.05f) 0.dp else 16.dp))
                         )
 
                         AnimatedVisibility(
@@ -607,6 +674,7 @@ fun FilePreviewScreen(
                             onConvert = { onConvert(file) },
                             onOpenExternal = { onOpenExternal(file) },
                             onToggleStar = { onToggleStar(file) },
+                            onDelete = { showDeleteConfirm = true },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1058,6 +1126,19 @@ fun FilePreviewScreen(
 
                     HorizontalDivider()
 
+                    PreviewMenuActionRow(
+                        icon = Icons.Rounded.Delete,
+                        label = "Delete (Move to Trash)",
+                        tint = MaterialTheme.colorScheme.error,
+                        testTag = "preview_menu_delete",
+                        onClick = {
+                            menuExpanded = false
+                            showDeleteConfirm = true
+                        }
+                    )
+
+                    HorizontalDivider()
+
                     if (isImageFile) {
                         PreviewMenuActionRow(
                             icon = Icons.AutoMirrored.Rounded.ExitToApp,
@@ -1236,15 +1317,6 @@ fun FilePreviewScreen(
                             showFileInfo = true
                         }
                     )
-                    PreviewMenuActionRow(
-                        icon = Icons.Rounded.Delete,
-                        label = "Move to Trash (48h)",
-                        tint = MaterialTheme.colorScheme.error,
-                        onClick = {
-                            menuExpanded = false
-                            showDeleteConfirm = true
-                        }
-                    )
                 }
             }
         }
@@ -1274,11 +1346,13 @@ private fun PreviewMenuActionRow(
     icon: ImageVector,
     label: String,
     tint: Color = MaterialTheme.colorScheme.onSurface,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 9.dp),

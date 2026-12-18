@@ -145,6 +145,8 @@ fun FileTypeBadgeIcon(
                     model = ImageRequest.Builder(context)
                         .data(FileUtils.bestReadableUri(file))
                         .size(128)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .allowRgb565(true)
                         .crossfade(false)
                         .build(),
                     contentDescription = file.name,
@@ -242,6 +244,8 @@ fun RecentCardPreview(
                     model = ImageRequest.Builder(context)
                         .data(FileUtils.bestReadableUri(file))
                         .size(if (compactThumb) 160 else 280)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .allowRgb565(true)
                         .crossfade(false)
                         .build(),
                     contentDescription = file.name,
@@ -595,7 +599,7 @@ private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDe
 
 private const val MAX_PDF_CACHE_KB = 1536
 private const val MAX_VIDEO_CACHE_KB = 3072
-private const val MAX_FULL_VIDEO_CACHE_KB = 4096
+private const val MAX_FULL_VIDEO_CACHE_KB = 8192
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)

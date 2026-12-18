@@ -167,7 +167,46 @@ class FileRepository(
     )
 
     suspend fun purgeZeroByteCachedFiles() = withContext(Dispatchers.IO) {
-        cachedFileDao.deleteZeroByteFiles()
+        val zeroRows = cachedFileDao.getZeroByteFiles()
+        if (zeroRows.isEmpty()) return@withContext
+        val refreshed = mutableListOf<CachedFileEntity>()
+        val stillZeroIds = mutableListOf<String>()
+        for (row in zeroRows) {
+            val reloadedSize = reloadActualSizeBytes(
+                filePath = if (!row.id.startsWith("content://")) row.id else row.uriString.removePrefix("file://").takeIf { !row.uriString.startsWith("content://") },
+                contentUriStr = row.mediaContentUri.ifBlank { row.uriString.takeIf { it.startsWith("content://") }.orEmpty() }
+            )
+            if (reloadedSize > 0L) {
+                refreshed.add(row.copy(sizeBytes = reloadedSize))
+            } else {
+                stillZeroIds.add(row.id)
+            }
+        }
+        if (refreshed.isNotEmpty()) {
+            cachedFileDao.upsertAll(refreshed)
+        }
+        if (stillZeroIds.isNotEmpty()) {
+            cachedFileDao.deleteByIds(stillZeroIds)
+        }
+    }
+
+    private fun reloadActualSizeBytes(filePath: String?, contentUriStr: String?): Long {
+        if (!filePath.isNullOrBlank()) {
+            val diskFile = File(filePath)
+            if (diskFile.exists() && diskFile.isFile) {
+                val len = runCatching { diskFile.length() }.getOrDefault(0L)
+                if (len > 0L) return len
+            }
+        }
+        if (!contentUriStr.isNullOrBlank() && contentUriStr.startsWith("content://")) {
+            val afdLen = runCatching {
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(contentUriStr), "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L } ?: 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+            if (afdLen > 0L) return afdLen
+        }
+        return 0L
     }
 
     /**
@@ -259,6 +298,9 @@ class FileRepository(
 
         // Flush Photos/Videos/Audio/Downloads right away so UI populates almost instantaneously
         flushNonSafeBatch(force = true)
+        if (totalIndexed > 0) {
+            prefsRepository.markScanCompleted(System.currentTimeMillis())
+        }
 
         for ((collectionUri, fixedCategory) in extraCollections) {
             scanMediaStoreCollection(
@@ -1286,7 +1328,7 @@ class FileRepository(
             MediaStore.MediaColumns.DATE_MODIFIED
         )
 
-        val selection = "${MediaStore.MediaColumns.SIZE} > 0"
+        val selection: String? = null
         val cursor = try {
             context.contentResolver.query(
                 collectionUri,
@@ -1342,7 +1384,7 @@ class FileRepository(
                     val modSec = if (modCol >= 0) c.getLong(modCol) else 0L
                     val rawMime = if (mimeCol >= 0) c.getString(mimeCol) else null
 
-                    // Only stat disk if fixedCategory == null (MediaStore.Files can include dirs) or size is missing
+                    // Reload 0-byte MediaStore entries from disk/AFD before skipping
                     var fileOnDisk: File? = null
                     if ((fixedCategory == null || rawSize <= 0L) && normalizedPath.isNotBlank()) {
                         fileOnDisk = File(normalizedPath)
@@ -1350,7 +1392,13 @@ class FileRepository(
                         if (hasAllFiles && !fileOnDisk.exists()) continue
                     }
 
-                    val size = if (rawSize > 0L) rawSize else (fileOnDisk?.length() ?: 0L).coerceAtLeast(0L)
+                    val size = when {
+                        rawSize > 0L -> rawSize
+                        else -> reloadActualSizeBytes(
+                            filePath = normalizedPath.ifBlank { null },
+                            contentUriStr = contentUriStr
+                        )
+                    }
                     if (isZeroByteFile(size)) continue
 
                     val mime = rawMime ?: FileUtils.inferMimeType(name)
@@ -1504,7 +1552,8 @@ class FileRepository(
                         depth = depth + 1
                     )
                 } else if (attrs.isRegularFile) {
-                    val fileSize = attrs.size()
+                    val rawSize = attrs.size()
+                    val fileSize = if (rawSize > 0L) rawSize else runCatching { childPath.toFile().length() }.getOrDefault(0L)
                     if (isZeroByteFile(fileSize)) continue
                     if (!seenDiskPaths.add(normalized)) continue
                     val fileName = childPath.fileName?.toString() ?: continue

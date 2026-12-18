@@ -56,6 +56,18 @@ class StorageWatcher(
         scope.cancel()
     }
 
+    private val recentEventTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun shouldProcessEventKey(key: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = recentEventTimestamps.put(key, now)
+        if (recentEventTimestamps.size > 256) {
+            val cutoff = now - 5_000L
+            recentEventTimestamps.entries.removeIf { it.value < cutoff }
+        }
+        return prev == null || (now - prev) >= 650L
+    }
+
     private fun registerMediaContentObserver() {
         val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
@@ -63,8 +75,11 @@ class StorageWatcher(
                 // Only perform single-item sync when URI identifies a specific media row (ends with numeric ID)
                 val lastSegment = uri.lastPathSegment
                 if (lastSegment != null && lastSegment.all { it.isDigit() }) {
-                    scope.launch {
-                        fileRepository.syncSingleMediaUri(uri)
+                    val key = uri.toString()
+                    if (shouldProcessEventKey(key)) {
+                        scope.launch {
+                            fileRepository.syncSingleMediaUri(uri)
+                        }
                     }
                 }
             }
@@ -139,17 +154,20 @@ class StorageWatcher(
 
     private fun createDirectoryObserver(dir: File, mask: Int): FileObserver {
         val handler: (Int, String?) -> Unit = { event, path ->
-            if (!path.isNullOrBlank()) {
+            if (!path.isNullOrBlank() && !path.startsWith(".") && !path.endsWith(".tmp")) {
                 val cleanEvent = event and FileObserver.ALL_EVENTS
                 val targetFile = File(dir, path)
-                scope.launch {
-                    when {
-                        (cleanEvent and (FileObserver.DELETE or FileObserver.MOVED_FROM)) != 0 || !targetFile.exists() -> {
-                            fileRepository.deleteSingleFileByPath(targetFile.absolutePath)
-                        }
-                        (cleanEvent and (FileObserver.CREATE or FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO)) != 0 -> {
-                            if (targetFile.isFile) {
-                                fileRepository.upsertSingleFileFromPath(targetFile)
+                val fullPath = targetFile.absolutePath
+                if (!FileRepository.isIgnoredSystemPath(fullPath) && shouldProcessEventKey(fullPath)) {
+                    scope.launch {
+                        when {
+                            (cleanEvent and (FileObserver.DELETE or FileObserver.MOVED_FROM)) != 0 || !targetFile.exists() -> {
+                                fileRepository.deleteSingleFileByPath(fullPath)
+                            }
+                            (cleanEvent and (FileObserver.CREATE or FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO)) != 0 -> {
+                                if (targetFile.isFile && targetFile.length() > 0L) {
+                                    fileRepository.upsertSingleFileFromPath(targetFile)
+                                }
                             }
                         }
                     }

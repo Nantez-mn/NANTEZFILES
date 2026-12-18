@@ -19,7 +19,7 @@ class NantezApplication : Application(), ImageLoaderFactory {
         val isLowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 128) <= 96
 
         return ImageLoader.Builder(this)
-            .allowRgb565(true)
+            .allowRgb565(false)
             .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder(this)

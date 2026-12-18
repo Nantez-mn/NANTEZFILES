@@ -1,11 +1,17 @@
 package com.example.media
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -16,10 +22,15 @@ import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.LruCache
 import android.view.SurfaceHolder
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
+import com.example.model.FileCategory
+import com.example.model.FileOrigin
 import com.example.model.ManagedFile
 import com.example.ui.components.loadVideoCoverThumbnail
 import com.example.ui.components.peekFullVideoCoverFromMemory
@@ -31,11 +42,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
@@ -124,7 +138,44 @@ private fun defaultPlaceholderBands(): List<EqBandUi> = listOf(
     EqBandUi(4, 14000, "14k", 0)
 )
 
+internal const val MEDIA_PRELOAD_BACK_COUNT = 3
+internal const val MEDIA_PRELOAD_FRONT_COUNT = 5
+
+internal fun computeMediaPreloadIndices(
+    currentIndex: Int,
+    listSize: Int,
+    backCount: Int = MEDIA_PRELOAD_BACK_COUNT,
+    frontCount: Int = MEDIA_PRELOAD_FRONT_COUNT
+): List<Int> {
+    if (currentIndex !in 0 until listSize || listSize <= 1) return emptyList()
+    val seen = HashSet<Int>(backCount + frontCount + 2)
+    seen.add(currentIndex)
+    val result = ArrayList<Int>(backCount + frontCount)
+    val maxStep = maxOf(backCount, frontCount)
+    for (step in 1..maxStep) {
+        if (step <= frontCount) {
+            val fIdx = currentIndex + step
+            if (fIdx in 0 until listSize && seen.add(fIdx)) result.add(fIdx)
+        }
+        if (step <= backCount) {
+            val bIdx = currentIndex - step
+            if (bIdx in 0 until listSize && seen.add(bIdx)) result.add(bIdx)
+        }
+    }
+    return result
+}
+
 object AudioPlaybackController {
+
+    const val PRELOAD_BACK_COUNT = MEDIA_PRELOAD_BACK_COUNT
+    const val PRELOAD_FRONT_COUNT = MEDIA_PRELOAD_FRONT_COUNT
+
+    fun computePreloadIndices(
+        currentIndex: Int,
+        listSize: Int,
+        backCount: Int = PRELOAD_BACK_COUNT,
+        frontCount: Int = PRELOAD_FRONT_COUNT
+    ): List<Int> = computeMediaPreloadIndices(currentIndex, listSize, backCount, frontCount)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -143,10 +194,12 @@ object AudioPlaybackController {
     private var metaJob: Job? = null
     private var prepareJob: Job? = null
     private var starToggleHandler: ((ManagedFile) -> Unit)? = null
+    private var audioLibraryProvider: (() -> List<ManagedFile>)? = null
     private var currentSurfaceHolder: SurfaceHolder? = null
     private var currentSurfaceFileId: String? = null
     private var attachedSurfacePlayer: MediaPlayer? = null
     private var attachedSurfaceHolder: SurfaceHolder? = null
+    private val surfaceReadySignal = MutableStateFlow(0L)
     private var cachedMaxMusicVolume: Int = 15
 
     private val playbackGeneration = AtomicLong(0L)
@@ -160,11 +213,47 @@ object AudioPlaybackController {
     )
     private val audioMetaCache = LruCache<String, CachedAudioMeta>(48)
 
+    private data class VideoPreloadMeta(
+        val width: Int,
+        val height: Int,
+        val durationMs: Int
+    )
+    private val videoMetaCache = LruCache<String, VideoPreloadMeta>(48)
+
+    private class PreloadedAudioEntry(
+        val fileId: String,
+        val player: MediaPlayer,
+        @Volatile var isPrepared: Boolean = false,
+        @Volatile var hasError: Boolean = false,
+        @Volatile var isCancelled: Boolean = false
+    )
+    private val preloadedAudioPlayers = ConcurrentHashMap<String, PreloadedAudioEntry>()
+
     private val customSavedLevels = ShortArray(5) { 0 }
     private val shuffleHistory = ArrayDeque<String>()
 
     private var playbackPrefs: android.content.SharedPreferences? = null
     private var prefetchJob: Job? = null
+    private var restoredPendingSeekMs: Int = 0
+    private var savedQueueIds: List<String> = emptyList()
+    private var lastPersistRealtimeMs: Long = 0L
+    private var lastVideoResumePersistRtMs: Long = 0L
+
+    @Volatile
+    private var preferredAudioDevice: AudioDeviceInfo? = null
+    private var audioDeviceCallbackRegistered: Boolean = false
+    private val videoResumePositionsMs = LinkedHashMap<String, Int>(64)
+
+    private data class PreEffectSnapshot(
+        val eqEnabled: Boolean,
+        val selectedPresetIndex: Int,
+        val bandLevels: List<Short>,
+        val virtualizerEnabled: Boolean,
+        val virtualizerStrength: Float,
+        val amplifierEnabled: Boolean,
+        val amplifierPercent: Float
+    )
+    private var preEffectSnapshot: PreEffectSnapshot? = null
 
     fun init(context: Context) {
         if (appContext == null) {
@@ -174,6 +263,7 @@ object AudioPlaybackController {
             cachedMaxMusicVolume = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
             val prefs = appCtx.getSharedPreferences("nantez_playback_prefs", Context.MODE_PRIVATE)
             playbackPrefs = prefs
+            loadVideoResumePositions(prefs)
             val savedMode = runCatching {
                 PlaybackPlayMode.valueOf(prefs.getString("play_mode", PlaybackPlayMode.FOLLOW_ORDER.name) ?: PlaybackPlayMode.FOLLOW_ORDER.name)
             }.getOrDefault(PlaybackPlayMode.FOLLOW_ORDER)
@@ -185,8 +275,296 @@ object AudioPlaybackController {
                     autoScrollVideo = savedAutoScroll
                 )
             }
+            registerAudioRoutingObservers(appCtx, am)
             refreshSystemVolume()
+            restoreLastPlayedAudio(appCtx, prefs)
         }
+    }
+
+    private fun registerAudioRoutingObservers(appCtx: Context, am: AudioManager?) {
+        if (am != null && !audioDeviceCallbackRegistered) {
+            audioDeviceCallbackRegistered = true
+            preferredAudioDevice = findPreferredOutputDevice(am)
+            am.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    updatePreferredRouteFromManager(am)
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    updatePreferredRouteFromManager(am)
+                }
+            }, Handler(Looper.getMainLooper()))
+        }
+
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        val noisyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    val amLocal = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    updatePreferredRouteFromManager(amLocal)
+                    pause()
+                }
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appCtx,
+                noisyReceiver,
+                noisyFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+    }
+
+    private fun findPreferredOutputDevice(am: AudioManager?): AudioDeviceInfo? {
+        if (am == null) return null
+        val outputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull() ?: return null
+        val bleTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            setOf(
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_BLE_BROADCAST
+            )
+        } else {
+            emptySet()
+        }
+        return outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            ?: outputs.firstOrNull { it.type in bleTypes }
+            ?: outputs.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+    }
+
+    private fun updatePreferredRouteFromManager(am: AudioManager?) {
+        if (am == null) return
+        preferredAudioDevice = findPreferredOutputDevice(am)
+        cachedMaxMusicVolume = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        applyPreferredAudioOutputRoute(mediaPlayer)
+        preloadedAudioPlayers.values.forEach { entry ->
+            applyPreferredAudioOutputRoute(entry.player)
+        }
+        refreshSystemVolume()
+        appContext?.let { ctx ->
+            if (_state.value.currentFile != null) syncForegroundService(ctx)
+        }
+    }
+
+    private fun applyPreferredAudioOutputRoute(player: MediaPlayer?) {
+        if (player == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { player.setPreferredDevice(preferredAudioDevice) }
+        }
+    }
+
+    private fun loadVideoResumePositions(prefs: android.content.SharedPreferences) {
+        val raw = prefs.getString("video_resume_map", null) ?: return
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            synchronized(videoResumePositionsMs) {
+                videoResumePositionsMs.clear()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optInt(k, 0)
+                    if (k.isNotBlank() && v > 500) {
+                        videoResumePositionsMs[k] = v
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistVideoResumePositions() {
+        val prefs = playbackPrefs ?: return
+        val json = synchronized(videoResumePositionsMs) {
+            val obj = JSONObject()
+            videoResumePositionsMs.forEach { (k, v) -> obj.put(k, v) }
+            obj.toString()
+        }
+        prefs.edit().putString("video_resume_map", json).apply()
+    }
+
+    private fun saveVideoResumePosition(fileId: String, posMs: Int, durMs: Int) {
+        if (fileId.isBlank()) return
+        var changed = false
+        synchronized(videoResumePositionsMs) {
+            if (durMs > 0 && posMs >= durMs - 1500) {
+                changed = videoResumePositionsMs.remove(fileId) != null
+            } else if (posMs > 1000) {
+                videoResumePositionsMs.remove(fileId)
+                videoResumePositionsMs[fileId] = posMs
+                while (videoResumePositionsMs.size > 40) {
+                    val oldest = videoResumePositionsMs.keys.firstOrNull() ?: break
+                    videoResumePositionsMs.remove(oldest)
+                }
+                changed = true
+            }
+        }
+        if (changed) persistVideoResumePositions()
+    }
+
+    private fun clearVideoResumePosition(fileId: String) {
+        val removed = synchronized(videoResumePositionsMs) {
+            videoResumePositionsMs.remove(fileId) != null
+        }
+        if (removed) persistVideoResumePositions()
+    }
+
+    private fun getSavedVideoResumePosition(fileId: String): Int {
+        return synchronized(videoResumePositionsMs) {
+            videoResumePositionsMs[fileId] ?: 0
+        }
+    }
+
+    fun setAudioLibraryProvider(provider: (() -> List<ManagedFile>)?) {
+        audioLibraryProvider = provider
+        if (provider != null && _state.value.currentFile != null && !_state.value.isVideo && _state.value.playlist.size <= 1) {
+            val hydrated = buildRestoredQueue(_state.value.currentFile!!, provider())
+            if (hydrated.isNotEmpty()) {
+                _state.update { it.copy(playlist = hydrated) }
+            }
+        }
+    }
+
+    private fun restoreLastPlayedAudio(ctx: Context, prefs: android.content.SharedPreferences) {
+        val lastId = prefs.getString("last_audio_id", null)?.takeIf { it.isNotBlank() } ?: return
+        val lastName = prefs.getString("last_audio_name", null)?.takeIf { it.isNotBlank() } ?: return
+        val uriStr = prefs.getString("last_audio_uri", "") ?: ""
+        val mediaUri = prefs.getString("last_audio_media_uri", "") ?: ""
+        val sizeBytes = prefs.getLong("last_audio_size", 0L)
+        val restored = ManagedFile(
+            id = lastId,
+            name = lastName,
+            extension = prefs.getString("last_audio_ext", "") ?: "",
+            mimeType = prefs.getString("last_audio_mime", "audio/*") ?: "audio/*",
+            sizeBytes = sizeBytes,
+            lastModified = prefs.getLong("last_audio_modified", 0L),
+            uriString = uriStr,
+            mediaContentUri = mediaUri,
+            parentFolder = prefs.getString("last_audio_parent", "Audio") ?: "Audio",
+            relativePath = prefs.getString("last_audio_rel", lastName) ?: lastName,
+            category = FileCategory.AUDIO,
+            origin = FileOrigin.EXTERNAL_STORAGE,
+            isStarred = prefs.getBoolean("last_audio_starred", false),
+            sourceTag = prefs.getString("last_audio_source_tag", "Audio") ?: "Audio"
+        )
+        val savedPos = prefs.getInt("last_audio_pos_ms", 0).coerceAtLeast(0)
+        val savedDur = prefs.getInt("last_audio_dur_ms", 0).coerceAtLeast(0)
+        val savedQueueTitle = prefs.getString("last_audio_queue_title", "All Tracks") ?: "All Tracks"
+        savedQueueIds = prefs.getString("last_audio_queue_ids", "")
+            ?.split('\n')
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+
+        scope.launch(Dispatchers.IO) {
+            val actualSize = resolveFreshFileSizeBytes(ctx, restored)
+            if (actualSize <= 0L) return@launch
+            val verifiedFile = if (actualSize != restored.sizeBytes) restored.copy(sizeBytes = actualSize) else restored
+            val meta = audioMetaCache.get(verifiedFile.id) ?: extractAudioMetaLowRam(ctx, verifiedFile).also {
+                audioMetaCache.put(verifiedFile.id, it)
+            }
+            val queueFromProvider = audioLibraryProvider?.invoke()?.let { buildRestoredQueue(verifiedFile, it) }
+                ?: listOf(verifiedFile)
+            withContext(Dispatchers.Main.immediate) {
+                if (_state.value.currentFile == null && mediaPlayer == null) {
+                    restoredPendingSeekMs = savedPos.coerceIn(0, savedDur.coerceAtLeast(savedPos))
+                    val fallbackTitle = verifiedFile.name.substringBeforeLast('.').ifBlank { verifiedFile.name }
+                    _state.update {
+                        it.copy(
+                            currentFile = verifiedFile,
+                            playlist = queueFromProvider,
+                            activeQueueTitle = savedQueueTitle,
+                            isVideo = false,
+                            isPrepared = false,
+                            isPlaying = false,
+                            positionMs = restoredPendingSeekMs,
+                            durationMs = savedDur,
+                            title = meta.title?.takeIf { s -> s.isNotBlank() } ?: fallbackTitle,
+                            artist = meta.artist.orEmpty(),
+                            album = meta.album.orEmpty(),
+                            albumArt = meta.art,
+                            errorMessage = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildRestoredQueue(current: ManagedFile, libraryAudio: List<ManagedFile>): List<ManagedFile> {
+        if (libraryAudio.isEmpty()) return listOf(current)
+        if (savedQueueIds.isNotEmpty()) {
+            val byId = libraryAudio.associateBy { it.id }
+            val mapped = savedQueueIds.mapNotNull { byId[it] }
+            if (mapped.isNotEmpty()) {
+                return if (mapped.any { it.id == current.id }) mapped else listOf(current) + mapped
+            }
+        }
+        return if (libraryAudio.any { it.id == current.id }) libraryAudio else listOf(current) + libraryAudio
+    }
+
+    private fun persistLastPlayedAudio(
+        file: ManagedFile,
+        posMs: Int,
+        durMs: Int,
+        queueTitle: String,
+        playlist: List<ManagedFile>
+    ) {
+        val prefs = playbackPrefs ?: return
+        val idsJoined = playlist.take(250).joinToString("\n") { it.id }
+        prefs.edit()
+            .putString("last_audio_id", file.id)
+            .putString("last_audio_name", file.name)
+            .putString("last_audio_ext", file.extension)
+            .putString("last_audio_mime", file.mimeType)
+            .putLong("last_audio_size", file.sizeBytes)
+            .putLong("last_audio_modified", file.lastModified)
+            .putString("last_audio_uri", file.uriString)
+            .putString("last_audio_media_uri", file.mediaContentUri)
+            .putString("last_audio_parent", file.parentFolder)
+            .putString("last_audio_rel", file.relativePath)
+            .putBoolean("last_audio_starred", file.isStarred)
+            .putString("last_audio_source_tag", file.sourceTag)
+            .putInt("last_audio_pos_ms", posMs.coerceAtLeast(0))
+            .putInt("last_audio_dur_ms", durMs.coerceAtLeast(0))
+            .putString("last_audio_queue_title", queueTitle)
+            .putString("last_audio_queue_ids", idsJoined)
+            .apply()
+    }
+
+    private fun clearPersistedLastAudio() {
+        restoredPendingSeekMs = 0
+        savedQueueIds = emptyList()
+        playbackPrefs?.edit()?.remove("last_audio_id")?.apply()
+    }
+
+    private fun resolveFreshFileSizeBytes(ctx: Context, file: ManagedFile): Long {
+        val path = when {
+            !file.id.startsWith("content://") -> file.id
+            !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
+            else -> null
+        }
+        if (!path.isNullOrBlank()) {
+            val disk = File(path)
+            if (disk.exists() && disk.isFile) {
+                val len = runCatching { disk.length() }.getOrDefault(0L)
+                if (len > 0L) return len
+            }
+        }
+        val uriCandidate = file.uriString.takeIf { it.startsWith("content://") }
+            ?: file.mediaContentUri.takeIf { it.startsWith("content://") }
+        if (uriCandidate != null) {
+            val afdLen = runCatching {
+                ctx.contentResolver.openAssetFileDescriptor(Uri.parse(uriCandidate), "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L } ?: 0L
+                } ?: 0L
+            }.getOrDefault(0L)
+            if (afdLen > 0L) return afdLen
+        }
+        return file.sizeBytes.coerceAtLeast(0L)
     }
 
     private fun isPlayableMedia(file: ManagedFile): Boolean = file.sizeBytes > 0L
@@ -248,29 +626,34 @@ object AudioPlaybackController {
         queueTitle: String = "All Tracks"
     ) {
         init(context)
-        val validPool = playlist.filter(::isPlayableMedia)
-        val normalizedList = if (validPool.isNotEmpty()) validPool else listOf(file).filter(::isPlayableMedia)
-        if (normalizedList.isEmpty()) return
-        val targetFile = if (isPlayableMedia(file)) file else normalizedList.first()
-
-        val current = _state.value.currentFile
-        if (current?.id == targetFile.id && !_state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
-            _state.update {
-                it.copy(
-                    playlist = normalizedList,
-                    activeQueueTitle = queueTitle
-                )
+        val appCtx = context.applicationContext
+        val rawPool = playlist.ifEmpty { listOf(file) }
+        val startIdx = rawPool.indexOfFirst { it.id == file.id }.takeIf { it >= 0 } ?: 0
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                pickFirstPlayableFrom(appCtx, rawPool, startIdx)
+            } ?: return@launch
+            val (targetFile, normalizedList) = resolved
+            val current = _state.value.currentFile
+            if (current?.id == targetFile.id && !_state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
+                _state.update {
+                    it.copy(
+                        playlist = normalizedList,
+                        activeQueueTitle = queueTitle
+                    )
+                }
+                refreshSystemVolume()
+                return@launch
             }
-            refreshSystemVolume()
-            return
-        }
 
-        if (_state.value.activeQueueTitle != queueTitle) {
-            shuffleHistory.clear()
+            if (_state.value.activeQueueTitle != queueTitle) {
+                shuffleHistory.clear()
+            }
+            restoredPendingSeekMs = 0
+            val audioLoop = _state.value.playMode == PlaybackPlayMode.LOOP_ONE
+            _state.update { it.copy(isLooping = audioLoop) }
+            startTrackInternal(appCtx, targetFile, normalizedList, queueTitle, isVideo = false, initialCover = null)
         }
-        val audioLoop = _state.value.playMode == PlaybackPlayMode.LOOP_ONE
-        _state.update { it.copy(isLooping = audioLoop) }
-        startTrackInternal(context.applicationContext, targetFile, normalizedList, queueTitle, isVideo = false, initialCover = null)
     }
 
     fun playVideo(
@@ -281,52 +664,246 @@ object AudioPlaybackController {
         initialCover: Bitmap? = null
     ) {
         init(context)
-        val validPool = playlist.filter(::isPlayableMedia)
-        val normalizedList = if (validPool.isNotEmpty()) validPool else listOf(file).filter(::isPlayableMedia)
-        if (normalizedList.isEmpty()) return
-        val targetFile = if (isPlayableMedia(file)) file else normalizedList.first()
-
-        val current = _state.value.currentFile
-        val cover = initialCover?.takeIf { maxOf(it.width, it.height) >= 320 }
-            ?: peekFullVideoCoverFromMemory(targetFile)
-        if (current?.id == targetFile.id && _state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
-            _state.update { st ->
-                st.copy(
-                    playlist = normalizedList,
-                    activeQueueTitle = queueTitle,
-                    albumArt = st.albumArt ?: cover
-                )
+        val appCtx = context.applicationContext
+        val rawPool = playlist.ifEmpty { listOf(file) }
+        val startIdx = rawPool.indexOfFirst { it.id == file.id }.takeIf { it >= 0 } ?: 0
+        scope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                pickFirstPlayableFrom(appCtx, rawPool, startIdx)
+            } ?: return@launch
+            val (targetFile, normalizedList) = resolved
+            val current = _state.value.currentFile
+            val cover = initialCover?.takeIf { maxOf(it.width, it.height) >= 320 }
+                ?: peekFullVideoCoverFromMemory(targetFile)
+            if (current?.id == targetFile.id && _state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
+                _state.update { st ->
+                    st.copy(
+                        playlist = normalizedList,
+                        activeQueueTitle = queueTitle,
+                        albumArt = st.albumArt ?: cover
+                    )
+                }
+                refreshSystemVolume()
+                return@launch
             }
-            refreshSystemVolume()
-            return
+            val videoLoop = _state.value.playMode == PlaybackPlayMode.LOOP_ONE
+            _state.update { it.copy(isLooping = videoLoop) }
+            val resumeSeek = getSavedVideoResumePosition(targetFile.id)
+            startTrackInternal(
+                ctx = appCtx,
+                file = targetFile,
+                playlist = normalizedList,
+                queueTitle = queueTitle,
+                isVideo = true,
+                initialCover = cover,
+                initialSeekMs = resumeSeek
+            )
         }
-        if (!_state.value.isVideo) {
-            _state.update { it.copy(isLooping = false) }
-        }
-        startTrackInternal(context.applicationContext, targetFile, normalizedList, queueTitle, isVideo = true, initialCover = cover)
-        prefetchAdjacentVideos(context.applicationContext, normalizedList, targetFile.id)
     }
 
-    private fun prefetchAdjacentVideos(ctx: Context, list: List<ManagedFile>, currentId: String) {
+    private fun pickFirstPlayableFrom(
+        ctx: Context,
+        pool: List<ManagedFile>,
+        startIdx: Int
+    ): Pair<ManagedFile, List<ManagedFile>>? {
+        if (pool.isEmpty()) return null
+        var chosen: ManagedFile? = null
+        val filtered = ArrayList<ManagedFile>(pool.size)
+        for (i in pool.indices) {
+            val item = pool[i]
+            val freshSize = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
+            if (freshSize > 0L) {
+                val updated = if (freshSize != item.sizeBytes) item.copy(sizeBytes = freshSize) else item
+                filtered.add(updated)
+                if (i >= startIdx && chosen == null) {
+                    chosen = updated
+                }
+            }
+        }
+        val finalChosen = chosen ?: filtered.firstOrNull() ?: return null
+        return finalChosen to filtered
+    }
+
+    private fun prefetchSurroundingMedia(ctx: Context, list: List<ManagedFile>, currentId: String, isVideo: Boolean) {
         prefetchJob?.cancel()
         val idx = list.indexOfFirst { it.id == currentId }
-        if (idx < 0 || list.size <= 1) return
-        val adjacent = listOfNotNull(
-            list.getOrNull(idx + 1),
-            list.getOrNull(idx - 1)
-        )
+        val indices = computePreloadIndices(idx, list.size, PRELOAD_BACK_COUNT, PRELOAD_FRONT_COUNT)
+        val targets = indices.mapNotNull { list.getOrNull(it) }.filter { isPlayableMedia(it) }
+        val targetIdSet = targets.map { it.id }.toSet()
+
+        if (isVideo) {
+            clearAllPreloadedAudioPlayers()
+        } else {
+            val iter = preloadedAudioPlayers.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (!targetIdSet.contains(entry.key) || entry.key == currentId) {
+                    entry.value.isCancelled = true
+                    releasePreloadedAudioEntry(entry.value)
+                    iter.remove()
+                }
+            }
+        }
+
+        if (targets.isEmpty()) return
+
         prefetchJob = scope.launch(Dispatchers.IO) {
-            for (item in adjacent) {
-                if (peekFullVideoCoverFromMemory(item) == null && isPlayableMedia(item)) {
-                    loadVideoCoverThumbnail(ctx, item, maxDimPx = 640, forFullscreen = true)
+            if (isVideo) {
+                for (item in targets) {
+                    if (!isActive) break
+                    val freshSize = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
+                    if (freshSize <= 0L) continue
+                    if (peekFullVideoCoverFromMemory(item) == null) {
+                        runCatching { loadVideoCoverThumbnail(ctx, item, maxDimPx = 640, forFullscreen = true) }
+                    }
+                    if (videoMetaCache.get(item.id) == null) {
+                        runCatching { extractVideoPreloadMeta(ctx, item) }.getOrNull()?.let { meta ->
+                            videoMetaCache.put(item.id, meta)
+                        }
+                    }
+                    warmFileReadAhead(item, maxBytes = 128 * 1024)
+                }
+            } else {
+                val topPlayerIds = targets.take(3).map { it.id }.toSet()
+                for (item in targets) {
+                    if (!isActive) break
+                    val freshSize = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
+                    if (freshSize <= 0L) continue
+                    if (audioMetaCache.get(item.id) == null) {
+                        val meta = extractAudioMetaLowRam(ctx, item)
+                        audioMetaCache.put(item.id, meta)
+                    }
+                    if (topPlayerIds.contains(item.id) && !preloadedAudioPlayers.containsKey(item.id)) {
+                        warmAudioMediaPlayer(ctx, item)
+                    }
                 }
             }
         }
     }
 
+    private fun warmFileReadAhead(file: ManagedFile, maxBytes: Int) {
+        val path = when {
+            !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
+            !file.id.startsWith("content://") -> file.id
+            else -> null
+        } ?: return
+        val disk = File(path)
+        if (!disk.exists() || !disk.isFile) return
+        runCatching {
+            disk.inputStream().use { input ->
+                val buf = ByteArray(16 * 1024)
+                var remaining = maxBytes
+                while (remaining > 0) {
+                    val read = input.read(buf, 0, minOf(buf.size, remaining))
+                    if (read <= 0) break
+                    remaining -= read
+                }
+            }
+        }
+    }
+
+    private fun extractVideoPreloadMeta(ctx: Context, file: ManagedFile): VideoPreloadMeta? {
+        val extractor = MediaExtractor()
+        return try {
+            val path = when {
+                !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
+                !file.id.startsWith("content://") -> file.id
+                else -> null
+            }
+            var opened = false
+            if (path != null && File(path).exists()) {
+                opened = runCatching { extractor.setDataSource(path); true }.getOrDefault(false)
+            }
+            if (!opened && file.uriString.startsWith("content://")) {
+                opened = runCatching { extractor.setDataSource(ctx, Uri.parse(file.uriString), null); true }.getOrDefault(false)
+            }
+            if (!opened && file.mediaContentUri.startsWith("content://")) {
+                opened = runCatching { extractor.setDataSource(ctx, Uri.parse(file.mediaContentUri), null); true }.getOrDefault(false)
+            }
+            if (!opened) return null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    val w = if (format.containsKey(MediaFormat.KEY_WIDTH)) format.getInteger(MediaFormat.KEY_WIDTH) else 0
+                    val h = if (format.containsKey(MediaFormat.KEY_HEIGHT)) format.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                    val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+                    return VideoPreloadMeta(w, h, (durUs / 1000L).toInt().coerceAtLeast(0))
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun warmAudioMediaPlayer(ctx: Context, file: ManagedFile) {
+        val mp = MediaPlayer()
+        val entry = PreloadedAudioEntry(fileId = file.id, player = mp)
+        val prev = preloadedAudioPlayers.putIfAbsent(file.id, entry)
+        if (prev != null) {
+            releasePreloadedAudioEntry(entry)
+            return
+        }
+        mp.setOnPreparedListener {
+            if (entry.isCancelled) {
+                releasePreloadedAudioEntry(entry)
+            } else {
+                entry.isPrepared = true
+            }
+        }
+        mp.setOnErrorListener { _, _, _ ->
+            entry.hasError = true
+            preloadedAudioPlayers.remove(file.id, entry)
+            releasePreloadedAudioEntry(entry)
+            true
+        }
+        runCatching {
+            mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .build()
+            )
+            bindAudioDataSource(ctx, mp, file)
+            applyPreferredAudioOutputRoute(mp)
+            mp.prepareAsync()
+        }.onFailure {
+            entry.hasError = true
+            preloadedAudioPlayers.remove(file.id, entry)
+            releasePreloadedAudioEntry(entry)
+        }
+    }
+
+    private fun releasePreloadedAudioEntry(entry: PreloadedAudioEntry) {
+        entry.isCancelled = true
+        playerReleaseExecutor.execute {
+            runCatching {
+                entry.player.setOnPreparedListener(null)
+                entry.player.setOnCompletionListener(null)
+                entry.player.setOnErrorListener(null)
+                if (entry.player.isPlaying) entry.player.stop()
+                entry.player.reset()
+                entry.player.release()
+            }
+        }
+    }
+
+    private fun clearAllPreloadedAudioPlayers() {
+        val snapshot = preloadedAudioPlayers.values.toList()
+        preloadedAudioPlayers.clear()
+        snapshot.forEach(::releasePreloadedAudioEntry)
+    }
+
     fun attachVideoSurface(fileId: String, holder: SurfaceHolder) {
         currentSurfaceHolder = holder
         currentSurfaceFileId = fileId
+        if (holder.surface?.isValid == true) {
+            surfaceReadySignal.value = surfaceReadySignal.value + 1L
+        }
         val st = _state.value
         val player = mediaPlayer ?: return
         if (st.isVideo && st.currentFile?.id == fileId) {
@@ -386,8 +963,13 @@ object AudioPlaybackController {
 
     fun onLeftPreviewRoute() {
         val st = _state.value
-        if (st.currentFile != null && st.isVideo && !st.backgroundVideoPlay) {
-            stopAndDismiss()
+        val curFile = st.currentFile
+        if (curFile != null && st.isVideo) {
+            val curPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: st.positionMs
+            saveVideoResumePosition(curFile.id, curPos, st.durationMs)
+            if (!st.backgroundVideoPlay) {
+                stopAndDismiss()
+            }
         }
     }
 
@@ -397,15 +979,24 @@ object AudioPlaybackController {
         playlist: List<ManagedFile>,
         queueTitle: String = _state.value.activeQueueTitle,
         isVideo: Boolean = _state.value.isVideo,
-        initialCover: Bitmap? = null
+        initialCover: Bitmap? = null,
+        initialSeekMs: Int = 0
     ) {
+        val prevState = _state.value
+        val prevFile = prevState.currentFile
+        if (prevFile != null && prevState.isVideo && prevFile.id != file.id) {
+            val prevPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: prevState.positionMs
+            saveVideoResumePosition(prevFile.id, prevPos, prevState.durationMs)
+        }
         val gen = playbackGeneration.incrementAndGet()
         prepareJob?.cancel()
+        prefetchJob?.cancel()
         releasePlayerAndEffects(bumpGeneration = false)
         refreshSystemVolume()
 
         val fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name }
         val cachedAudioMeta = if (!isVideo) audioMetaCache.get(file.id) else null
+        val cachedVideoMeta = if (isVideo) videoMetaCache.get(file.id) else null
         val immediateArt = if (isVideo) {
             initialCover?.takeIf { maxOf(it.width, it.height) >= 320 } ?: peekFullVideoCoverFromMemory(file)
         } else {
@@ -419,12 +1010,12 @@ object AudioPlaybackController {
                 activeQueueTitle = queueTitle,
                 isVideo = isVideo,
                 isFirstVideoFrameRendered = false,
-                videoWidth = immediateArt?.width ?: 0,
-                videoHeight = immediateArt?.height ?: 0,
+                videoWidth = cachedVideoMeta?.width?.takeIf { w -> w > 0 } ?: (immediateArt?.width ?: 0),
+                videoHeight = cachedVideoMeta?.height?.takeIf { h -> h > 0 } ?: (immediateArt?.height ?: 0),
                 isPrepared = false,
                 isPlaying = false,
-                durationMs = 0,
-                positionMs = 0,
+                durationMs = cachedVideoMeta?.durationMs ?: 0,
+                positionMs = initialSeekMs.coerceAtLeast(0),
                 title = cachedAudioMeta?.title?.takeIf { s -> s.isNotBlank() } ?: fallbackTitle,
                 artist = cachedAudioMeta?.artist.orEmpty(),
                 album = cachedAudioMeta?.album.orEmpty(),
@@ -433,7 +1024,17 @@ object AudioPlaybackController {
             )
         }
 
-        val mp = MediaPlayer()
+        if (!isVideo) {
+            persistLastPlayedAudio(file, initialSeekMs, 0, queueTitle, playlist)
+        }
+
+        val preloaded = if (!isVideo) preloadedAudioPlayers.remove(file.id) else null
+        val usePreloaded = preloaded != null && preloaded.isPrepared && !preloaded.hasError && !preloaded.isCancelled
+        if (preloaded != null && !usePreloaded) {
+            releasePreloadedAudioEntry(preloaded)
+        }
+
+        val mp = if (usePreloaded) preloaded!!.player else MediaPlayer()
         mediaPlayer = mp
 
         if (isVideo) {
@@ -452,13 +1053,14 @@ object AudioPlaybackController {
             }
         }
 
-        mp.setOnPreparedListener { player ->
-            if (playbackGeneration.get() != gen || mediaPlayer !== player) return@setOnPreparedListener
+        fun onPlayerReadyToStart(player: MediaPlayer) {
+            if (playbackGeneration.get() != gen || mediaPlayer !== player) return
+            applyPreferredAudioOutputRoute(player)
             if (!isVideo) {
-                attachAudioEffects(player.audioSessionId)
+                attachAudioEffects(player, player.audioSessionId)
             } else {
                 val holder = currentSurfaceHolder
-                if (holder != null && currentSurfaceFileId == file.id &&
+                if (holder != null && currentSurfaceFileId == file.id && holder.surface?.isValid == true &&
                     (attachedSurfacePlayer !== player || attachedSurfaceHolder !== holder)
                 ) {
                     if (runCatching { player.setDisplay(holder); true }.getOrDefault(false)) {
@@ -477,18 +1079,28 @@ object AudioPlaybackController {
                 }
             }
             runCatching {
+                val totalDur = player.duration.coerceAtLeast(0)
+                val targetSeek = if (initialSeekMs > 0 && (totalDur <= 0 || initialSeekMs < totalDur - 500)) {
+                    player.seekTo(initialSeekMs)
+                    initialSeekMs
+                } else 0
                 player.start()
                 _state.update {
                     it.copy(
                         isPrepared = true,
                         isPlaying = true,
-                        durationMs = player.duration.coerceAtLeast(0),
-                        positionMs = 0,
+                        durationMs = totalDur,
+                        positionMs = targetSeek,
                         errorMessage = null
                     )
                 }
+                if (!isVideo) {
+                    persistLastPlayedAudio(file, targetSeek, totalDur, queueTitle, playlist)
+                }
                 startPositionTicker()
                 syncForegroundService(ctx)
+                // Only preload 3 back & 5 front once playback of the selected item has actually started
+                prefetchSurroundingMedia(ctx, playlist, file.id, isVideo = isVideo)
             }.onFailure { err ->
                 _state.update {
                     it.copy(
@@ -500,18 +1112,51 @@ object AudioPlaybackController {
             }
         }
 
+        mp.setOnPreparedListener { player ->
+            onPlayerReadyToStart(player)
+        }
+
         mp.setOnCompletionListener { player ->
             if (playbackGeneration.get() != gen || mediaPlayer !== player) return@setOnCompletionListener
             val st = _state.value
+            val list = st.playlist.filter(::isPlayableMedia)
             if (st.isVideo) {
-                if (st.isLooping) return@setOnCompletionListener
-                if (st.autoScrollVideo) {
-                    val list = st.playlist.filter(::isPlayableMedia)
-                    val idx = list.indexOfFirst { it.id == file.id }
-                    if (idx in 0 until list.lastIndex) {
-                        startTrackInternal(ctx, list[idx + 1], list, st.activeQueueTitle, isVideo = true)
-                        prefetchAdjacentVideos(ctx, list, list[idx + 1].id)
-                        return@setOnCompletionListener
+                clearVideoResumePosition(file.id)
+                when (st.playMode) {
+                    PlaybackPlayMode.LOOP_ONE -> return@setOnCompletionListener
+                    PlaybackPlayMode.SHUFFLE -> {
+                        val candidates = list.filter { it.id != file.id }
+                        if (candidates.isNotEmpty()) {
+                            recordShuffleHistory(file.id)
+                            val pick = candidates.random()
+                            if (currentSurfaceFileId != null) currentSurfaceFileId = pick.id
+                            startTrackInternal(
+                                ctx = ctx,
+                                file = pick,
+                                playlist = list,
+                                queueTitle = st.activeQueueTitle,
+                                isVideo = true,
+                                initialSeekMs = getSavedVideoResumePosition(pick.id)
+                            )
+                            return@setOnCompletionListener
+                        }
+                    }
+                    PlaybackPlayMode.FOLLOW_ORDER, PlaybackPlayMode.OFF -> {
+                        val idx = list.indexOfFirst { it.id == file.id }
+                        if (idx in 0 until list.lastIndex) {
+                            recordShuffleHistory(file.id)
+                            val nextItem = list[idx + 1]
+                            if (currentSurfaceFileId != null) currentSurfaceFileId = nextItem.id
+                            startTrackInternal(
+                                ctx = ctx,
+                                file = nextItem,
+                                playlist = list,
+                                queueTitle = st.activeQueueTitle,
+                                isVideo = true,
+                                initialSeekMs = getSavedVideoResumePosition(nextItem.id)
+                            )
+                            return@setOnCompletionListener
+                        }
                     }
                 }
                 _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
@@ -520,7 +1165,6 @@ object AudioPlaybackController {
                 return@setOnCompletionListener
             }
 
-            val list = st.playlist.filter(::isPlayableMedia)
             when (st.playMode) {
                 PlaybackPlayMode.LOOP_ONE -> return@setOnCompletionListener
                 PlaybackPlayMode.OFF -> {
@@ -575,63 +1219,79 @@ object AudioPlaybackController {
             true
         }
 
-        prepareJob = scope.launch(Dispatchers.IO) {
-            val boundOk = runCatching {
-                if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@runCatching false
-                mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
-                mp.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setContentType(if (isVideo) AudioAttributes.CONTENT_TYPE_MOVIE else AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .build()
-                )
-                bindAudioDataSource(ctx, mp, file)
-                true
-            }
-            if (boundOk.isFailure) {
-                val err = boundOk.exceptionOrNull()
-                if (err !is kotlinx.coroutines.CancellationException) {
-                    withContext(Dispatchers.Main.immediate) {
+        if (usePreloaded) {
+            onPlayerReadyToStart(mp)
+        } else {
+            prepareJob = scope.launch(Dispatchers.IO) {
+                val boundOk = runCatching {
+                    if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@runCatching false
+                    val verifiedSize = resolveFreshFileSizeBytes(ctx, file)
+                    if (verifiedSize <= 0L) error("File is 0 bytes or unavailable")
+                    mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
+                    mp.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setContentType(if (isVideo) AudioAttributes.CONTENT_TYPE_MOVIE else AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .build()
+                    )
+                    bindAudioDataSource(ctx, mp, file)
+                    true
+                }
+                if (boundOk.isFailure) {
+                    val err = boundOk.exceptionOrNull()
+                    if (err !is kotlinx.coroutines.CancellationException) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (playbackGeneration.get() == gen && mediaPlayer === mp) {
+                                _state.update {
+                                    it.copy(
+                                        isPrepared = false,
+                                        isPlaying = false,
+                                        errorMessage = err?.message ?: "Unable to load ${file.name} for playback."
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    return@launch
+                }
+                if (boundOk.getOrDefault(false) != true) return@launch
+
+                // Wait for SurfaceView holder to finish creating a valid Surface before prepareAsync so codecs never attach audio-only
+                if (isVideo && !_state.value.backgroundVideoPlay) {
+                    withTimeoutOrNull(850L) {
+                        surfaceReadySignal.first {
+                            playbackGeneration.get() != gen ||
+                                (currentSurfaceFileId == file.id && currentSurfaceHolder?.surface?.isValid == true)
+                        }
+                    }
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (playbackGeneration.get() != gen || mediaPlayer !== mp) {
+                        return@withContext
+                    }
+                    runCatching {
+                        if (isVideo) {
+                            val holder = currentSurfaceHolder
+                            if (holder != null && currentSurfaceFileId == file.id && holder.surface?.isValid == true &&
+                                (attachedSurfacePlayer !== mp || attachedSurfaceHolder !== holder)
+                            ) {
+                                if (runCatching { mp.setDisplay(holder); true }.getOrDefault(false)) {
+                                    attachedSurfacePlayer = mp
+                                    attachedSurfaceHolder = holder
+                                }
+                            }
+                        }
+                        mp.prepareAsync()
+                    }.onFailure { e ->
                         if (playbackGeneration.get() == gen && mediaPlayer === mp) {
                             _state.update {
                                 it.copy(
                                     isPrepared = false,
                                     isPlaying = false,
-                                    errorMessage = err?.message ?: "Unable to load ${file.name} for playback."
+                                    errorMessage = e.message ?: "Unable to load ${file.name} for playback."
                                 )
                             }
-                        }
-                    }
-                }
-                return@launch
-            }
-            if (boundOk.getOrDefault(false) != true) return@launch
-
-            withContext(Dispatchers.Main.immediate) {
-                if (playbackGeneration.get() != gen || mediaPlayer !== mp) {
-                    return@withContext
-                }
-                runCatching {
-                    if (isVideo) {
-                        val holder = currentSurfaceHolder
-                        if (holder != null && currentSurfaceFileId == file.id &&
-                            (attachedSurfacePlayer !== mp || attachedSurfaceHolder !== holder)
-                        ) {
-                            if (runCatching { mp.setDisplay(holder); true }.getOrDefault(false)) {
-                                attachedSurfacePlayer = mp
-                                attachedSurfaceHolder = holder
-                            }
-                        }
-                    }
-                    mp.prepareAsync()
-                }.onFailure { e ->
-                    if (playbackGeneration.get() == gen && mediaPlayer === mp) {
-                        _state.update {
-                            it.copy(
-                                isPrepared = false,
-                                isPlaying = false,
-                                errorMessage = e.message ?: "Unable to load ${file.name} for playback."
-                            )
                         }
                     }
                 }
@@ -677,17 +1337,45 @@ object AudioPlaybackController {
     }
 
     fun togglePlayPause() {
-        val player = mediaPlayer ?: return
-        if (!_state.value.isPrepared) return
         val ctx = appContext ?: return
+        val st = _state.value
+        val player = mediaPlayer
+        if (player == null) {
+            // Cold-restored last played audio: prepare & resume from saved position on first Play tap
+            val restored = st.currentFile
+            if (restored != null && !st.isVideo) {
+                val queue = st.playlist.ifEmpty {
+                    audioLibraryProvider?.invoke()?.let { buildRestoredQueue(restored, it) } ?: listOf(restored)
+                }
+                val resumeSeek = restoredPendingSeekMs.coerceAtLeast(st.positionMs)
+                restoredPendingSeekMs = 0
+                startTrackInternal(
+                    ctx = ctx,
+                    file = restored,
+                    playlist = queue,
+                    queueTitle = st.activeQueueTitle,
+                    isVideo = false,
+                    initialCover = st.albumArt,
+                    initialSeekMs = resumeSeek
+                )
+            }
+            return
+        }
+        if (!st.isPrepared) return
         runCatching {
             if (player.isPlaying) {
+                val curPos = runCatching { player.currentPosition }.getOrDefault(st.positionMs)
                 player.pause()
                 stopPositionTicker()
-                _state.update { it.copy(isPlaying = false) }
+                _state.update { it.copy(isPlaying = false, positionMs = curPos) }
+                if (!st.isVideo && st.currentFile != null) {
+                    persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
+                } else if (st.isVideo && st.currentFile != null) {
+                    saveVideoResumePosition(st.currentFile.id, curPos, st.durationMs)
+                }
             } else {
-                val dur = _state.value.durationMs
-                if (dur > 0 && _state.value.positionMs >= dur - 250) {
+                val dur = st.durationMs
+                if (dur > 0 && st.positionMs >= dur - 250) {
                     player.seekTo(0)
                     _state.update { it.copy(positionMs = 0) }
                 }
@@ -700,22 +1388,33 @@ object AudioPlaybackController {
     }
 
     fun pause() {
+        val st = _state.value
         val player = mediaPlayer ?: return
-        if (_state.value.isPrepared && runCatching { player.isPlaying }.getOrDefault(false)) {
+        if (st.isPrepared && runCatching { player.isPlaying }.getOrDefault(false)) {
+            val curPos = runCatching { player.currentPosition }.getOrDefault(st.positionMs)
             runCatching { player.pause() }
             stopPositionTicker()
-            _state.update { it.copy(isPlaying = false) }
+            _state.update { it.copy(isPlaying = false, positionMs = curPos) }
+            if (!st.isVideo && st.currentFile != null) {
+                persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
+            } else if (st.isVideo && st.currentFile != null) {
+                saveVideoResumePosition(st.currentFile.id, curPos, st.durationMs)
+            }
             appContext?.let { syncForegroundService(it) }
         }
     }
 
     fun seekTo(targetMs: Int) {
+        val st = _state.value
         val player = mediaPlayer ?: return
-        if (!_state.value.isPrepared) return
-        val clamped = targetMs.coerceIn(0, _state.value.durationMs.coerceAtLeast(0))
+        if (!st.isPrepared) return
+        val clamped = targetMs.coerceIn(0, st.durationMs.coerceAtLeast(0))
         runCatching {
             player.seekTo(clamped)
             _state.update { it.copy(positionMs = clamped) }
+            if (!st.isVideo && st.currentFile != null) {
+                persistLastPlayedAudio(st.currentFile, clamped, st.durationMs, st.activeQueueTitle, st.playlist)
+            }
             appContext?.let { syncForegroundService(it) }
         }
     }
@@ -728,10 +1427,29 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist.filter(::isPlayableMedia)
-        if (list.isEmpty()) return
+        val rawList = st.playlist.ifEmpty {
+            audioLibraryProvider?.invoke()?.let { buildRestoredQueue(cur, it) } ?: listOf(cur)
+        }
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                rawList.mapNotNull { item ->
+                    val sz = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
+                    if (sz > 0L) item.copy(sizeBytes = sz) else null
+                }
+            }
+            if (list.isEmpty()) return@launch
+            restoredPendingSeekMs = 0
 
-        if (st.isVideo) {
+            if (st.playMode == PlaybackPlayMode.SHUFFLE && list.size > 1) {
+                val candidates = list.filter { it.id != cur.id }
+                val pick = (candidates.ifEmpty { list }).random()
+                recordShuffleHistory(cur.id)
+                if (st.isVideo && currentSurfaceFileId != null) currentSurfaceFileId = pick.id
+                val seek = if (st.isVideo) getSavedVideoResumePosition(pick.id) else 0
+                startTrackInternal(ctx, pick, list, st.activeQueueTitle, isVideo = st.isVideo, initialSeekMs = seek)
+                return@launch
+            }
+
             val idx = list.indexOfFirst { it.id == cur.id }
             val nextFile = when {
                 idx in 0 until list.lastIndex -> list[idx + 1]
@@ -739,32 +1457,13 @@ object AudioPlaybackController {
                 else -> null
             }
             if (nextFile != null) {
-                if (currentSurfaceFileId != null) currentSurfaceFileId = nextFile.id
-                startTrackInternal(ctx, nextFile, list, st.activeQueueTitle, isVideo = true)
-                prefetchAdjacentVideos(ctx, list, nextFile.id)
+                recordShuffleHistory(cur.id)
+                if (st.isVideo && currentSurfaceFileId != null) currentSurfaceFileId = nextFile.id
+                val seek = if (st.isVideo) getSavedVideoResumePosition(nextFile.id) else 0
+                startTrackInternal(ctx, nextFile, list, st.activeQueueTitle, isVideo = st.isVideo, initialSeekMs = seek)
             } else {
                 seekTo(0)
             }
-            return
-        }
-
-        if (st.playMode == PlaybackPlayMode.SHUFFLE && list.size > 1) {
-            val candidates = list.filter { it.id != cur.id }
-            val pick = (candidates.ifEmpty { list }).random()
-            recordShuffleHistory(cur.id)
-            startTrackInternal(ctx, pick, list, st.activeQueueTitle, isVideo = false)
-            return
-        }
-
-        val idx = list.indexOfFirst { it.id == cur.id }
-        if (idx in 0 until list.lastIndex) {
-            recordShuffleHistory(cur.id)
-            startTrackInternal(ctx, list[idx + 1], list, st.activeQueueTitle, isVideo = false)
-        } else if (list.size > 1) {
-            recordShuffleHistory(cur.id)
-            startTrackInternal(ctx, list.first(), list, st.activeQueueTitle, isVideo = false)
-        } else {
-            seekTo(0)
         }
     }
 
@@ -772,10 +1471,32 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist.filter(::isPlayableMedia)
-        if (list.isEmpty()) return
+        val rawList = st.playlist.ifEmpty {
+            audioLibraryProvider?.invoke()?.let { buildRestoredQueue(cur, it) } ?: listOf(cur)
+        }
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                rawList.mapNotNull { item ->
+                    val sz = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
+                    if (sz > 0L) item.copy(sizeBytes = sz) else null
+                }
+            }
+            if (list.isEmpty()) return@launch
+            restoredPendingSeekMs = 0
 
-        if (st.isVideo) {
+            if (st.playMode == PlaybackPlayMode.SHUFFLE) {
+                while (shuffleHistory.isNotEmpty()) {
+                    val prevId = shuffleHistory.removeLast()
+                    val prevTrack = list.firstOrNull { it.id == prevId }
+                    if (prevTrack != null && prevTrack.id != cur.id) {
+                        if (st.isVideo && currentSurfaceFileId != null) currentSurfaceFileId = prevTrack.id
+                        val seek = if (st.isVideo) getSavedVideoResumePosition(prevTrack.id) else 0
+                        startTrackInternal(ctx, prevTrack, list, st.activeQueueTitle, isVideo = st.isVideo, initialSeekMs = seek)
+                        return@launch
+                    }
+                }
+            }
+
             val idx = list.indexOfFirst { it.id == cur.id }
             val prevFile = when {
                 idx > 0 -> list[idx - 1]
@@ -783,31 +1504,12 @@ object AudioPlaybackController {
                 else -> null
             }
             if (prevFile != null) {
-                if (currentSurfaceFileId != null) currentSurfaceFileId = prevFile.id
-                startTrackInternal(ctx, prevFile, list, st.activeQueueTitle, isVideo = true)
-                prefetchAdjacentVideos(ctx, list, prevFile.id)
+                if (st.isVideo && currentSurfaceFileId != null) currentSurfaceFileId = prevFile.id
+                val seek = if (st.isVideo) getSavedVideoResumePosition(prevFile.id) else 0
+                startTrackInternal(ctx, prevFile, list, st.activeQueueTitle, isVideo = st.isVideo, initialSeekMs = seek)
             } else {
                 seekTo(0)
             }
-            return
-        }
-
-        if (st.playMode == PlaybackPlayMode.SHUFFLE) {
-            while (shuffleHistory.isNotEmpty()) {
-                val prevId = shuffleHistory.removeLast()
-                val prevTrack = list.firstOrNull { it.id == prevId }
-                if (prevTrack != null && prevTrack.id != cur.id) {
-                    startTrackInternal(ctx, prevTrack, list, st.activeQueueTitle, isVideo = false)
-                    return
-                }
-            }
-        }
-
-        val idx = list.indexOfFirst { it.id == cur.id }
-        when {
-            idx > 0 -> startTrackInternal(ctx, list[idx - 1], list, st.activeQueueTitle, isVideo = false)
-            list.size > 1 -> startTrackInternal(ctx, list.last(), list, st.activeQueueTitle, isVideo = false)
-            else -> seekTo(0)
         }
     }
 
@@ -1000,13 +1702,137 @@ object AudioPlaybackController {
     }
 
     fun selectReverbPreset(option: ReverbPresetOption) {
-        val next = if (_state.value.reverbPreset == option) ReverbPresetOption.NONE else option
+        val currentState = _state.value
+        val next = if (currentState.reverbPreset == option) ReverbPresetOption.NONE else option
+
+        if (currentState.reverbPreset == ReverbPresetOption.NONE && next != ReverbPresetOption.NONE) {
+            preEffectSnapshot = PreEffectSnapshot(
+                eqEnabled = currentState.eqEnabled,
+                selectedPresetIndex = currentState.selectedPresetIndex,
+                bandLevels = currentState.bands.map { it.levelMb },
+                virtualizerEnabled = currentState.virtualizerEnabled,
+                virtualizerStrength = currentState.virtualizerStrength,
+                amplifierEnabled = currentState.amplifierEnabled,
+                amplifierPercent = currentState.amplifierPercent
+            )
+        }
+
         _state.update { it.copy(reverbPreset = next) }
+        applyAcousticProfile(next, mediaPlayer)
+    }
+
+    private fun reverbSendLevelFor(option: ReverbPresetOption): Float = when (option) {
+        ReverbPresetOption.NONE -> 0f
+        ReverbPresetOption.SMALL_ROOM -> 0.55f
+        ReverbPresetOption.MIDDLE_ROOM -> 0.70f
+        ReverbPresetOption.LARGE_ROOM -> 0.85f
+        ReverbPresetOption.MEDIUM_HALL -> 0.90f
+        ReverbPresetOption.LARGE_HALL -> 0.98f
+        ReverbPresetOption.PLATE -> 0.78f
+        ReverbPresetOption.VOCALS -> 0.45f
+    }
+
+    private fun applyAcousticProfile(option: ReverbPresetOption, player: MediaPlayer?) {
+        val isActive = option != ReverbPresetOption.NONE
+        val sendLevel = reverbSendLevelFor(option)
         runCatching {
             presetReverb?.let { rev ->
-                rev.preset = next.preset
-                rev.enabled = next != ReverbPresetOption.NONE
+                rev.preset = option.preset
+                rev.enabled = isActive
             }
+            if (player != null && presetReverb != null) {
+                runCatching { player.setAuxEffectSendLevel(sendLevel) }
+            }
+        }
+
+        val st = _state.value
+        if (!isActive) {
+            val snap = preEffectSnapshot
+            preEffectSnapshot = null
+            if (snap != null) {
+                runCatching {
+                    equalizer?.let { eq ->
+                        eq.enabled = snap.eqEnabled
+                        val numBands = eq.numberOfBands.toInt().coerceAtMost(snap.bandLevels.size)
+                        for (i in 0 until numBands) {
+                            eq.setBandLevel(i.toShort(), snap.bandLevels[i])
+                        }
+                    }
+                    virtualizer?.let { virt ->
+                        virt.enabled = snap.virtualizerEnabled
+                        runCatching { virt.setStrength((snap.virtualizerStrength * 1000f).toInt().toShort()) }
+                    }
+                    loudnessEnhancer?.let { le ->
+                        le.enabled = snap.amplifierEnabled
+                        le.setTargetGain((snap.amplifierPercent * 1800f).toInt())
+                    }
+                }
+                _state.update { cur ->
+                    cur.copy(
+                        eqEnabled = snap.eqEnabled,
+                        selectedPresetIndex = snap.selectedPresetIndex,
+                        bands = cur.bands.mapIndexed { idx, band ->
+                            band.copy(levelMb = snap.bandLevels.getOrElse(idx) { 0 })
+                        },
+                        virtualizerEnabled = snap.virtualizerEnabled,
+                        virtualizerStrength = snap.virtualizerStrength,
+                        amplifierEnabled = snap.amplifierEnabled,
+                        amplifierPercent = snap.amplifierPercent
+                    )
+                }
+            }
+            return
+        }
+
+        // Real audible DSP acoustic contours paired with auxiliary PresetReverb
+        val (bandTargetsMb, virtStrength, ampBoostPct) = when (option) {
+            ReverbPresetOption.VOCALS -> Triple(listOf(-350, -100, 480, 680, 260), 0.28f, 0.24f)
+            ReverbPresetOption.SMALL_ROOM -> Triple(listOf(180, 280, 120, -150, -240), 0.38f, 0.08f)
+            ReverbPresetOption.MIDDLE_ROOM -> Triple(listOf(220, 320, 180, 120, -80), 0.56f, 0.12f)
+            ReverbPresetOption.LARGE_ROOM -> Triple(listOf(360, 220, -100, 220, 180), 0.74f, 0.14f)
+            ReverbPresetOption.MEDIUM_HALL -> Triple(listOf(420, 260, 60, 260, 320), 0.86f, 0.16f)
+            ReverbPresetOption.LARGE_HALL -> Triple(listOf(520, 320, -140, 340, 460), 1.00f, 0.20f)
+            ReverbPresetOption.PLATE -> Triple(listOf(-220, 120, 380, 620, 780), 0.66f, 0.18f)
+            ReverbPresetOption.NONE -> Triple(listOf(0, 0, 0, 0, 0), 0f, 0f)
+        }
+
+        runCatching {
+            equalizer?.let { eq ->
+                eq.enabled = true
+                val minMb = st.minLevelMb.toInt()
+                val maxMb = st.maxLevelMb.toInt()
+                val count = eq.numberOfBands.toInt().coerceAtMost(bandTargetsMb.size)
+                for (i in 0 until count) {
+                    val lvl = bandTargetsMb[i].coerceIn(minMb, maxMb).toShort()
+                    eq.setBandLevel(i.toShort(), lvl)
+                }
+            }
+            virtualizer?.let { virt ->
+                virt.enabled = true
+                runCatching { virt.setStrength((virtStrength * 1000f).toInt().toShort()) }
+            }
+            loudnessEnhancer?.let { le ->
+                val targetAmp = maxOf(st.amplifierPercent, ampBoostPct)
+                le.enabled = true
+                le.setTargetGain((targetAmp * 1800f).toInt())
+            }
+        }
+
+        _state.update { cur ->
+            val minMb = cur.minLevelMb.toInt()
+            val maxMb = cur.maxLevelMb.toInt()
+            cur.copy(
+                eqEnabled = true,
+                selectedPresetIndex = 0,
+                bands = cur.bands.mapIndexed { idx, band ->
+                    val lvl = bandTargetsMb.getOrElse(idx) { 0 }.coerceIn(minMb, maxMb).toShort()
+                    band.copy(levelMb = lvl)
+                },
+                virtualizerEnabled = true,
+                virtualizerStrength = virtStrength,
+                amplifierEnabled = true,
+                amplifierPercent = maxOf(cur.amplifierPercent, ampBoostPct)
+            )
         }
     }
 
@@ -1027,9 +1853,15 @@ object AudioPlaybackController {
 
     fun stopAndDismiss() {
         val ctx = appContext
+        val wasAudio = !_state.value.isVideo
         stopPositionTicker()
+        prefetchJob?.cancel()
         metaJob?.cancel()
         releasePlayerAndEffects()
+        clearAllPreloadedAudioPlayers()
+        if (wasAudio) {
+            clearPersistedLastAudio()
+        }
         _state.update {
             it.copy(
                 currentFile = null,
@@ -1047,6 +1879,9 @@ object AudioPlaybackController {
     }
 
     fun stopIfDeleted(deletedIds: Set<String>) {
+        deletedIds.forEach { id ->
+            preloadedAudioPlayers.remove(id)?.let(::releasePreloadedAudioEntry)
+        }
         val currentId = _state.value.currentFile?.id ?: return
         if (deletedIds.contains(currentId)) {
             stopAndDismiss()
@@ -1065,7 +1900,7 @@ object AudioPlaybackController {
         runCatching { player.setVolume(l, r) }
     }
 
-    private fun attachAudioEffects(sessionId: Int) {
+    private fun attachAudioEffects(player: MediaPlayer, sessionId: Int) {
         releaseEffectsOnly()
         val st = _state.value
 
@@ -1132,17 +1967,25 @@ object AudioPlaybackController {
         }
 
         runCatching {
-            val rev = PresetReverb(0, sessionId)
+            // Attach PresetReverb on global aux mix (session 0) so attachAuxEffect + sendLevel route wet audio properly
+            val rev = runCatching { PresetReverb(0, 0) }.getOrElse { PresetReverb(0, sessionId) }
             presetReverb = rev
+            runCatching { player.attachAuxEffect(rev.id) }
+            val active = st.reverbPreset != ReverbPresetOption.NONE
             rev.preset = st.reverbPreset.preset
-            rev.enabled = st.reverbPreset != ReverbPresetOption.NONE
+            rev.enabled = active
+            runCatching { player.setAuxEffectSendLevel(reverbSendLevelFor(st.reverbPreset)) }
         }
 
         runCatching {
             val le = LoudnessEnhancer(sessionId)
             loudnessEnhancer = le
-            le.setTargetGain((st.amplifierPercent * 1500f).toInt())
+            le.setTargetGain((st.amplifierPercent * 1800f).toInt())
             le.enabled = st.amplifierEnabled
+        }
+
+        if (st.reverbPreset != ReverbPresetOption.NONE) {
+            applyAcousticProfile(st.reverbPreset, player)
         }
     }
 
@@ -1153,8 +1996,22 @@ object AudioPlaybackController {
                 val player = mediaPlayer
                 if (player != null) {
                     val pos = runCatching { player.currentPosition }.getOrDefault(_state.value.positionMs)
-                    val dur = _state.value.durationMs
-                    _state.update { it.copy(positionMs = pos.coerceIn(0, dur.coerceAtLeast(pos))) }
+                    val st = _state.value
+                    val dur = st.durationMs
+                    val clampedPos = pos.coerceIn(0, dur.coerceAtLeast(pos))
+                    _state.update { it.copy(positionMs = clampedPos) }
+                    val nowRt = android.os.SystemClock.elapsedRealtime()
+                    if (!st.isVideo && st.currentFile != null) {
+                        if (nowRt - lastPersistRealtimeMs >= 3000L) {
+                            lastPersistRealtimeMs = nowRt
+                            persistLastPlayedAudio(st.currentFile, clampedPos, dur, st.activeQueueTitle, st.playlist)
+                        }
+                    } else if (st.isVideo && st.currentFile != null) {
+                        if (nowRt - lastVideoResumePersistRtMs >= 2000L) {
+                            lastVideoResumePersistRtMs = nowRt
+                            saveVideoResumePosition(st.currentFile.id, clampedPos, dur)
+                        }
+                    }
                 }
                 delay(300L)
             }

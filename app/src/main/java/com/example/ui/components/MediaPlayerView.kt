@@ -48,11 +48,13 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
@@ -69,6 +71,8 @@ import androidx.compose.material.icons.rounded.SwipeVertical
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -115,7 +119,10 @@ import com.example.media.AudioPlaybackController
 import com.example.media.PlaybackPlayMode
 import com.example.model.ManagedFile
 import com.example.util.FileUtils
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -141,12 +148,15 @@ object MediaFormats {
 
 private enum class GestureHudType {
     BRIGHTNESS,
-    VOLUME
+    VOLUME,
+    SEEK_FORWARD,
+    SEEK_BACKWARD
 }
 
 private data class GestureHudState(
     val type: GestureHudType,
-    val percent: Float // 0f..1f
+    val percent: Float = 0f, // 0f..1f
+    val seekDeltaSec: Int = 0
 )
 
 @Composable
@@ -158,6 +168,7 @@ fun InAppMediaPlayer(
     onConvert: () -> Unit,
     onOpenExternal: () -> Unit,
     onToggleStar: () -> Unit = {},
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (isVideo) {
@@ -168,6 +179,7 @@ fun InAppMediaPlayer(
             onConvert = onConvert,
             onOpenExternal = onOpenExternal,
             onToggleStar = onToggleStar,
+            onDelete = onDelete,
             modifier = modifier
         )
     } else {
@@ -177,6 +189,7 @@ fun InAppMediaPlayer(
             onSelectTrack = onSelectTrack,
             onConvert = onConvert,
             onOpenExternal = onOpenExternal,
+            onDelete = onDelete,
             modifier = modifier
         )
     }
@@ -189,6 +202,7 @@ private fun AudioMediaPlayerContent(
     onSelectTrack: (ManagedFile) -> Unit,
     onConvert: () -> Unit,
     onOpenExternal: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -344,7 +358,7 @@ private fun AudioMediaPlayerContent(
                                 )
 
                                 Text(
-                                    text = "Queue: ${audioState.activeQueueTitle} · Swipe left/right: Brightness/Vol",
+                                    text = "Queue: ${audioState.activeQueueTitle}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     textAlign = TextAlign.Center
@@ -430,7 +444,10 @@ private fun AudioMediaPlayerContent(
                         onTogglePlayPause = { AudioPlaybackController.togglePlayPause() },
                         onCycleSpeed = { AudioPlaybackController.cycleSpeed() },
                         onToggleLoop = { AudioPlaybackController.cyclePlayMode() },
-                        onToggleMute = { AudioPlaybackController.toggleMute() }
+                        onToggleMute = { AudioPlaybackController.toggleMute() },
+                        onDelete = onDelete,
+                        onConvert = onConvert,
+                        onOpenExternal = onOpenExternal
                     )
                 }
 
@@ -517,6 +534,7 @@ private fun VideoMediaPlayerContent(
     onConvert: () -> Unit,
     onOpenExternal: () -> Unit,
     onToggleStar: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -576,14 +594,8 @@ private fun VideoMediaPlayerContent(
     val positionMs = if (isCurrentVideo) mediaState.positionMs else 0
     val errorMessage = if (isCurrentVideo) mediaState.errorMessage else null
     val isFirstFrameRenderedRaw = isCurrentVideo && mediaState.isFirstVideoFrameRendered
-    var renderFallbackCleared by remember(file.id) { mutableStateOf(false) }
-    LaunchedEffect(file.id, isPlaying, isFirstFrameRenderedRaw) {
-        if (isPlaying && !isFirstFrameRenderedRaw && !renderFallbackCleared) {
-            delay(120L)
-            renderFallbackCleared = true
-        }
-    }
-    val isFirstFrameRendered = isFirstFrameRenderedRaw || renderFallbackCleared || (isPlaying && positionMs > 0)
+    val isFirstFrameRendered = isFirstFrameRenderedRaw ||
+        (isPlaying && positionMs > 450 && mediaState.videoWidth > 0)
     val effectiveCover = videoCover ?: (if (isCurrentVideo) mediaState.albumArt?.takeIf { maxOf(it.width, it.height) >= 320 } else null)
     val isStarred = if (isCurrentVideo) mediaState.currentFile?.isStarred ?: file.isStarred else file.isStarred
 
@@ -669,6 +681,9 @@ private fun VideoMediaPlayerContent(
                     controlsVisible = !controlsVisible
                     if (controlsVisible) controlInteractionTick++
                 },
+                onSeekBy = { deltaMs ->
+                    AudioPlaybackController.seekBy(deltaMs)
+                },
                 onNextVideo = {
                     if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
                 },
@@ -718,7 +733,10 @@ private fun VideoMediaPlayerContent(
                                                 format: Int,
                                                 width: Int,
                                                 height: Int
-                                            ) = Unit
+                                            ) {
+                                                surfaceHolderRef = holder
+                                                AudioPlaybackController.attachVideoSurface(latestFileId, holder)
+                                            }
 
                                             override fun surfaceDestroyed(holder: SurfaceHolder) {
                                                 if (surfaceHolderRef === holder) surfaceHolderRef = null
@@ -864,99 +882,86 @@ private fun VideoMediaPlayerContent(
                 }
                 .testTag("floating_video_controls")
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = if (autoScrollEnabled) {
-                        "Auto-Scroll ON: Swipe up/down center for Next/Back · Outer edges: Brightness / Volume"
-                    } else {
-                        "Swipe right/left: Back/Next · Left edge up/down: Brightness · Right: Volume"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.82f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0x99120E1C), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-
-                TransportControlsCard(
-                    durationMs = durationMs,
-                    positionMs = positionMs,
-                    isPrepared = isPrepared,
-                    isPlaying = isPlaying,
-                    isLooping = isLooping,
-                    isMuted = isMuted,
-                    playbackSpeed = playbackSpeed,
-                    hasPrev = hasPrev,
-                    hasNext = hasNext,
-                    currentIndex = currentIndex,
-                    playlistSize = activePlaylist.size,
-                    isUserSeeking = isUserSeeking,
-                    seekSliderMs = seekSliderMs,
-                    showEqButton = false,
-                    eqActive = false,
-                    autoScrollEnabled = autoScrollEnabled,
-                    showAutoScrollChip = true,
-                    backgroundPlayEnabled = mediaState.backgroundVideoPlay,
-                    showBackgroundPlayChip = true,
-                    onToggleBackgroundPlay = {
-                        controlInteractionTick++
-                        AudioPlaybackController.setBackgroundVideoPlay(!mediaState.backgroundVideoPlay)
-                    },
-                    showLoveButton = true,
-                    isStarred = isStarred,
-                    onToggleStar = {
-                        controlInteractionTick++
-                        onToggleStar()
-                    },
-                    chipsScrollState = floatingChipsScrollState,
-                    floatingOverlay = true,
-                    onOpenEq = {},
-                    onToggleAutoScroll = {
-                        controlInteractionTick++
-                        AudioPlaybackController.setVideoAutoScroll(!autoScrollEnabled)
-                    },
-                    onSeekStart = {
-                        controlInteractionTick++
-                        isUserSeeking = true
-                        seekSliderMs = it
-                    },
-                    onSeekFinish = { dest ->
-                        controlInteractionTick++
-                        AudioPlaybackController.seekTo(dest)
-                        isUserSeeking = false
-                    },
-                    onPrev = {
-                        controlInteractionTick++
-                        if (hasPrev) onSelectTrack(activePlaylist[currentIndex - 1])
-                    },
-                    onNext = {
-                        controlInteractionTick++
-                        if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
-                    },
-                    onSeekBy = { delta ->
-                        controlInteractionTick++
-                        AudioPlaybackController.seekBy(delta)
-                    },
-                    onTogglePlayPause = {
-                        controlInteractionTick++
-                        AudioPlaybackController.togglePlayPause()
-                    },
-                    onCycleSpeed = {
-                        controlInteractionTick++
-                        AudioPlaybackController.cycleSpeed()
-                    },
-                    onToggleLoop = {
-                        controlInteractionTick++
-                        AudioPlaybackController.setVideoLooping(!isLooping)
-                    },
-                    onToggleMute = {
-                        controlInteractionTick++
-                        AudioPlaybackController.toggleMute()
-                    }
-                )
-            }
+            TransportControlsCard(
+                durationMs = durationMs,
+                positionMs = positionMs,
+                isPrepared = isPrepared,
+                isPlaying = isPlaying,
+                isLooping = isLooping,
+                playMode = mediaState.playMode,
+                isMuted = isMuted,
+                playbackSpeed = playbackSpeed,
+                hasPrev = hasPrev,
+                hasNext = hasNext,
+                currentIndex = currentIndex,
+                playlistSize = activePlaylist.size,
+                isUserSeeking = isUserSeeking,
+                seekSliderMs = seekSliderMs,
+                showEqButton = false,
+                eqActive = false,
+                autoScrollEnabled = autoScrollEnabled,
+                showAutoScrollChip = true,
+                backgroundPlayEnabled = mediaState.backgroundVideoPlay,
+                showBackgroundPlayChip = true,
+                onToggleBackgroundPlay = {
+                    controlInteractionTick++
+                    AudioPlaybackController.setBackgroundVideoPlay(!mediaState.backgroundVideoPlay)
+                },
+                showLoveButton = true,
+                isStarred = isStarred,
+                onToggleStar = {
+                    controlInteractionTick++
+                    onToggleStar()
+                },
+                chipsScrollState = floatingChipsScrollState,
+                floatingOverlay = true,
+                onOpenEq = {},
+                onToggleAutoScroll = {
+                    controlInteractionTick++
+                    AudioPlaybackController.setVideoAutoScroll(!autoScrollEnabled)
+                },
+                onSeekStart = {
+                    controlInteractionTick++
+                    isUserSeeking = true
+                    seekSliderMs = it
+                },
+                onSeekFinish = { dest ->
+                    controlInteractionTick++
+                    AudioPlaybackController.seekTo(dest)
+                    isUserSeeking = false
+                },
+                onPrev = {
+                    controlInteractionTick++
+                    if (hasPrev) onSelectTrack(activePlaylist[currentIndex - 1])
+                },
+                onNext = {
+                    controlInteractionTick++
+                    if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
+                },
+                onSeekBy = { delta ->
+                    controlInteractionTick++
+                    AudioPlaybackController.seekBy(delta)
+                },
+                onTogglePlayPause = {
+                    controlInteractionTick++
+                    AudioPlaybackController.togglePlayPause()
+                },
+                onCycleSpeed = {
+                    controlInteractionTick++
+                    AudioPlaybackController.cycleSpeed()
+                },
+                onToggleLoop = {
+                    controlInteractionTick++
+                    AudioPlaybackController.cyclePlayMode()
+                },
+                onToggleMute = {
+                    controlInteractionTick++
+                    AudioPlaybackController.toggleMute()
+                },
+                onDelete = onDelete,
+                onConvert = onConvert,
+                onOpenExternal = onOpenExternal
+            )
         }
 
         GestureHudOverlay(
@@ -1004,7 +1009,10 @@ private fun TransportControlsCard(
     onTogglePlayPause: () -> Unit,
     onCycleSpeed: () -> Unit,
     onToggleLoop: () -> Unit,
-    onToggleMute: () -> Unit
+    onToggleMute: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+    onConvert: (() -> Unit)? = null,
+    onOpenExternal: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1213,6 +1221,62 @@ private fun TransportControlsCard(
                         contentDescription = if (isMuted) "Unmute" else "Mute"
                     )
                 }
+                if (onDelete != null || onConvert != null || onOpenExternal != null) {
+                    var transportMoreExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = { transportMoreExpanded = true },
+                            modifier = Modifier.testTag("player_transport_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "More player options"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = transportMoreExpanded,
+                            onDismissRequest = { transportMoreExpanded = false }
+                        ) {
+                            if (onDelete != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete (Move to Trash)", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        transportMoreExpanded = false
+                                        onDelete()
+                                    },
+                                    modifier = Modifier.testTag("player_transport_delete")
+                                )
+                            }
+                            if (onConvert != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Convert format") },
+                                    leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null) },
+                                    onClick = {
+                                        transportMoreExpanded = false
+                                        onConvert()
+                                    }
+                                )
+                            }
+                            if (onOpenExternal != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open externally") },
+                                    leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                                    onClick = {
+                                        transportMoreExpanded = false
+                                        onOpenExternal()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1286,33 +1350,50 @@ private fun GestureHudOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = if (hud.type == GestureHudType.BRIGHTNESS) {
-                            Icons.Rounded.BrightnessHigh
-                        } else if (pct == 0) {
-                            Icons.AutoMirrored.Rounded.VolumeOff
-                        } else {
-                            Icons.AutoMirrored.Rounded.VolumeUp
-                        },
-                        contentDescription = null,
-                        tint = Color(0xFFF3C33C),
-                        modifier = Modifier.size(30.dp)
-                    )
-                    Text(
-                        text = if (hud.type == GestureHudType.BRIGHTNESS) "Brightness $pct%" else "Volume $pct%",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    LinearProgressIndicator(
-                        progress = { hud.percent.coerceIn(0f, 1f) },
-                        color = Color(0xFFF3C33C),
-                        trackColor = Color(0xFF342E46),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(CircleShape)
-                    )
+                    val isSeekHud = hud.type == GestureHudType.SEEK_FORWARD || hud.type == GestureHudType.SEEK_BACKWARD
+                    if (isSeekHud) {
+                        val isFwd = hud.type == GestureHudType.SEEK_FORWARD
+                        Icon(
+                            imageVector = if (isFwd) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
+                            contentDescription = null,
+                            tint = Color(0xFFCBB2FF),
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = if (isFwd) "+${hud.seekDeltaSec}s" else "-${hud.seekDeltaSec}s",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (hud.type == GestureHudType.BRIGHTNESS) {
+                                Icons.Rounded.BrightnessHigh
+                            } else if (pct == 0) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = null,
+                            tint = Color(0xFFF3C33C),
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = if (hud.type == GestureHudType.BRIGHTNESS) "Brightness $pct%" else "Volume $pct%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LinearProgressIndicator(
+                            progress = { hud.percent.coerceIn(0f, 1f) },
+                            color = Color(0xFFF3C33C),
+                            trackColor = Color(0xFF342E46),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape)
+                        )
+                    }
                 }
             }
         }
@@ -1322,10 +1403,10 @@ private fun GestureHudOverlay(
 /**
  * Video stage gesture detector:
  * - Single tap on video toggles the floating controls overlay.
- * - Left edge vertical swipe UP/DOWN adjusts Window screen brightness.
- * - Right edge vertical swipe UP/DOWN adjusts Media volume.
- * - When Auto-Scroll is OFF: horizontal swipe right-to-left = Next video, left-to-right = Back/Previous video.
- * - When Auto-Scroll is ON: center vertical swipe UP = Next video, vertical swipe DOWN = Back/Previous video.
+ * - Double-tap near right/left seeks +10s / -10s; extra consecutive taps add more seconds.
+ * - Left edge/half vertical swipe adjusts Brightness; Right edge/half vertical swipe adjusts Volume.
+ * - Horizontal swipe (Auto-Scroll OFF) switches Previous/Next video without interfering with vertical sliders.
+ * - Center vertical swipe (Auto-Scroll ON) switches Previous/Next video.
  */
 @Composable
 private fun Modifier.videoStageGestures(
@@ -1335,6 +1416,7 @@ private fun Modifier.videoStageGestures(
     hasPrev: Boolean,
     hasNext: Boolean,
     onTapToggleControls: () -> Unit,
+    onSeekBy: (Int) -> Unit,
     onNextVideo: () -> Unit,
     onPrevVideo: () -> Unit,
     onHudUpdate: (GestureHudState) -> Unit
@@ -1342,6 +1424,7 @@ private fun Modifier.videoStageGestures(
     val latestHasPrev by rememberUpdatedState(hasPrev)
     val latestHasNext by rememberUpdatedState(hasNext)
     val latestTapToggle by rememberUpdatedState(onTapToggleControls)
+    val latestSeekBy by rememberUpdatedState(onSeekBy)
     val latestNextVideo by rememberUpdatedState(onNextVideo)
     val latestPrevVideo by rememberUpdatedState(onPrevVideo)
     val latestHudUpdate by rememberUpdatedState(onHudUpdate)
@@ -1352,100 +1435,162 @@ private fun Modifier.videoStageGestures(
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
 
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val widthPx = size.width.toFloat().coerceAtLeast(1f)
-            val heightPx = size.height.toFloat().coerceAtLeast(320f)
-            val xFrac = down.position.x / widthPx
+        coroutineScope {
+            var pendingSingleTapJob: Job? = null
+            var lastTapTimeMs = 0L
+            var lastTapSide = 0 // -1 left, 0 center, +1 right
+            var activeSeekSide = 0
+            var activeSeekAccumSec = 0
+            var lastSeekTapMs = 0L
 
-            val hThreshold = minOf(widthPx * 0.055f, 36.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
-            val vThreshold = minOf(heightPx * 0.055f, 40.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                val heightPx = size.height.toFloat().coerceAtLeast(320f)
+                val xFrac = down.position.x / widthPx
 
-            var accumDx = 0f
-            var accumDy = 0f
-            var gestureMode = 0 // 0=undecided, 1=brightness/volume, 2=horizontal track swipe, 3=vertical track swipe
-            var movedPastSlop = false
-            var hasTriggeredSwitch = false
+                val hThreshold = maxOf(widthPx * 0.16f, 64.dp.toPx()).coerceAtLeast(touchSlop * 2.5f)
+                val vThreshold = minOf(heightPx * 0.06f, 40.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
+                val hLockMinPx = maxOf(touchSlop * 2f, 26.dp.toPx())
 
-            var currentBrightness = getCurrentWindowBrightness(context, activity)
-            var currentVolFrac = if (audioManager != null) {
-                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()
-            } else 0.5f
+                var accumDx = 0f
+                var accumDy = 0f
+                var gestureMode = 0 // 0=undecided, 1=brightness/volume, 2=horizontal track swipe, 3=vertical track swipe
+                var movedPastSlop = false
+                var hasTriggeredSwitch = false
 
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
-                    if (!movedPastSlop && !change.isConsumed) {
-                        latestTapToggle()
-                    } else if (!hasTriggeredSwitch && gestureMode == 2) {
-                        if (accumDx < -hThreshold && latestHasNext) latestNextVideo()
-                        else if (accumDx > hThreshold && latestHasPrev) latestPrevVideo()
-                    } else if (!hasTriggeredSwitch && gestureMode == 3) {
-                        if (accumDy < -vThreshold && latestHasNext) latestNextVideo()
-                        else if (accumDy > vThreshold && latestHasPrev) latestPrevVideo()
-                    }
-                    break
-                }
+                var currentBrightness = getCurrentWindowBrightness(context, activity)
+                var currentVolFrac = if (audioManager != null) {
+                    audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()
+                } else 0.5f
 
-                val delta = change.positionChange()
-                accumDx += delta.x
-                accumDy += delta.y
-
-                if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
-                    movedPastSlop = true
-                }
-
-                if (gestureMode == 0 && movedPastSlop) {
-                    if (change.isConsumed) break
-                    if (abs(accumDx) > abs(accumDy) * 1.15f && abs(accumDx) > touchSlop) {
-                        gestureMode = if (!autoScrollMode) 2 else 99
-                    } else if (abs(accumDy) > abs(accumDx) * 1.1f && abs(accumDy) > touchSlop) {
-                        gestureMode = if (autoScrollMode && xFrac in 0.22f..0.78f) {
-                            3 // Center vertical swipe switches videos when Auto-Scroll is ON
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if (!movedPastSlop && !change.isConsumed) {
+                            val nowMs = android.os.SystemClock.uptimeMillis()
+                            val side = when {
+                                xFrac < 0.38f -> -1
+                                xFrac > 0.62f -> 1
+                                else -> 0
+                            }
+                            if (side != 0 && activeSeekSide == side && (nowMs - lastSeekTapMs) <= 650L) {
+                                pendingSingleTapJob?.cancel()
+                                activeSeekAccumSec += 10
+                                lastSeekTapMs = nowMs
+                                latestSeekBy(side * 10_000)
+                                latestHudUpdate(
+                                    GestureHudState(
+                                        type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
+                                        seekDeltaSec = activeSeekAccumSec
+                                    )
+                                )
+                            } else if (side != 0 && lastTapSide == side && (nowMs - lastTapTimeMs) <= 320L) {
+                                pendingSingleTapJob?.cancel()
+                                activeSeekSide = side
+                                activeSeekAccumSec = 10
+                                lastSeekTapMs = nowMs
+                                lastTapTimeMs = 0L
+                                latestSeekBy(side * 10_000)
+                                latestHudUpdate(
+                                    GestureHudState(
+                                        type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
+                                        seekDeltaSec = 10
+                                    )
+                                )
+                            } else if (side != 0) {
+                                activeSeekSide = 0
+                                activeSeekAccumSec = 0
+                                lastTapTimeMs = nowMs
+                                lastTapSide = side
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = launch {
+                                    delay(220L)
+                                    lastTapTimeMs = 0L
+                                    lastTapSide = 0
+                                    latestTapToggle()
+                                }
+                            } else {
+                                pendingSingleTapJob?.cancel()
+                                activeSeekSide = 0
+                                lastTapTimeMs = 0L
+                                lastTapSide = 0
+                                latestTapToggle()
+                            }
                         } else {
-                            1 // Outer edges (or halves when Auto-Scroll OFF) adjust brightness / volume
+                            pendingSingleTapJob?.cancel()
+                            if (!hasTriggeredSwitch && gestureMode == 2) {
+                                if (accumDx <= -hThreshold && latestHasNext) latestNextVideo()
+                                else if (accumDx >= hThreshold && latestHasPrev) latestPrevVideo()
+                            } else if (!hasTriggeredSwitch && gestureMode == 3) {
+                                if (accumDy <= -vThreshold && latestHasNext) latestNextVideo()
+                                else if (accumDy >= vThreshold && latestHasPrev) latestPrevVideo()
+                            }
                         }
+                        break
                     }
-                }
 
-                if (gestureMode == 1 && delta.y != 0f) {
-                    change.consume()
-                    val isLeft = xFrac < 0.5f
-                    val stepFrac = (-delta.y / (heightPx * 0.72f))
-                    if (isLeft) {
-                        currentBrightness = (currentBrightness + stepFrac).coerceIn(0.02f, 1.0f)
-                        applyWindowBrightness(activity, currentBrightness)
-                        latestHudUpdate(GestureHudState(GestureHudType.BRIGHTNESS, currentBrightness))
-                    } else {
-                        currentVolFrac = (currentVolFrac + stepFrac).coerceIn(0f, 1f)
-                        val targetVol = (currentVolFrac * maxVol).roundToInt().coerceIn(0, maxVol)
-                        runCatching {
-                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                        }
-                        AudioPlaybackController.setSystemVolumePercent(currentVolFrac)
-                        latestHudUpdate(GestureHudState(GestureHudType.VOLUME, currentVolFrac))
+                    val delta = change.positionChange()
+                    accumDx += delta.x
+                    accumDy += delta.y
+
+                    if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
+                        movedPastSlop = true
+                        pendingSingleTapJob?.cancel()
                     }
-                } else if (gestureMode == 2) {
-                    change.consume()
-                    if (!hasTriggeredSwitch) {
-                        if (accumDx <= -hThreshold && latestHasNext) {
-                            hasTriggeredSwitch = true
-                            latestNextVideo()
-                        } else if (accumDx >= hThreshold && latestHasPrev) {
-                            hasTriggeredSwitch = true
-                            latestPrevVideo()
+
+                    if (gestureMode == 0 && movedPastSlop) {
+                        if (change.isConsumed) break
+                        if (abs(accumDy) > touchSlop * 1.1f && abs(accumDy) >= abs(accumDx) * 1.05f) {
+                            gestureMode = if (autoScrollMode && xFrac in 0.22f..0.78f) {
+                                3 // Center vertical swipe switches videos when Auto-Scroll is ON
+                            } else {
+                                1 // Left/Right vertical swipe adjusts brightness / volume
+                            }
+                        } else if (abs(accumDx) > abs(accumDy) * 1.75f && abs(accumDx) > hLockMinPx) {
+                            gestureMode = if (!autoScrollMode) 2 else 99
                         }
                     }
-                } else if (gestureMode == 3) {
-                    change.consume()
-                    if (!hasTriggeredSwitch) {
-                        if (accumDy <= -vThreshold && latestHasNext) {
-                            hasTriggeredSwitch = true
-                            latestNextVideo()
-                        } else if (accumDy >= vThreshold && latestHasPrev) {
-                            hasTriggeredSwitch = true
-                            latestPrevVideo()
+
+                    if (gestureMode == 1 && delta.y != 0f) {
+                        change.consume()
+                        val isLeft = xFrac < 0.5f
+                        val stepFrac = (-delta.y / (heightPx * 0.72f))
+                        if (isLeft) {
+                            currentBrightness = (currentBrightness + stepFrac).coerceIn(0.02f, 1.0f)
+                            applyWindowBrightness(activity, currentBrightness)
+                            latestHudUpdate(GestureHudState(GestureHudType.BRIGHTNESS, percent = currentBrightness))
+                        } else {
+                            currentVolFrac = (currentVolFrac + stepFrac).coerceIn(0f, 1f)
+                            val targetVol = (currentVolFrac * maxVol).roundToInt().coerceIn(0, maxVol)
+                            runCatching {
+                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            }
+                            AudioPlaybackController.setSystemVolumePercent(currentVolFrac)
+                            latestHudUpdate(GestureHudState(GestureHudType.VOLUME, percent = currentVolFrac))
+                        }
+                    } else if (gestureMode == 2) {
+                        change.consume()
+                        if (!hasTriggeredSwitch) {
+                            if (accumDx <= -hThreshold && latestHasNext) {
+                                hasTriggeredSwitch = true
+                                latestNextVideo()
+                            } else if (accumDx >= hThreshold && latestHasPrev) {
+                                hasTriggeredSwitch = true
+                                latestPrevVideo()
+                            }
+                        }
+                    } else if (gestureMode == 3) {
+                        change.consume()
+                        if (!hasTriggeredSwitch) {
+                            if (accumDy <= -vThreshold && latestHasNext) {
+                                hasTriggeredSwitch = true
+                                latestNextVideo()
+                            } else if (accumDy >= vThreshold && latestHasPrev) {
+                                hasTriggeredSwitch = true
+                                latestPrevVideo()
+                            }
                         }
                     }
                 }

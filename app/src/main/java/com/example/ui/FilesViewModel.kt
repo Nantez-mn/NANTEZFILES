@@ -78,6 +78,8 @@ data class FilesUiState(
     val conversionHistory: List<ConversionRecordEntity> = emptyList(),
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.DATE_DESC,
+    val scopeSorts: Map<String, SortOption> = emptyMap(),
+    val randomSeed: Long = 0L,
     val selectedIds: Set<String> = emptySet(),
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val hasSafePin: Boolean = false,
@@ -85,7 +87,9 @@ data class FilesUiState(
     val isScanning: Boolean = false,
     val hasAllFilesAccess: Boolean = false,
     val lastScanTime: Long = 0L
-)
+) {
+    fun sortForScope(scopeKey: String): SortOption = scopeSorts[scopeKey] ?: sortOption
+}
 
 class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -114,11 +118,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val uiPrefs = application.getSharedPreferences("nantez_ui_prefs", android.content.Context.MODE_PRIVATE)
     private val _searchQuery = MutableStateFlow("")
-    private val _sortOption = MutableStateFlow(
-        runCatching {
-            SortOption.valueOf(uiPrefs.getString("sort_option", SortOption.DATE_DESC.name) ?: SortOption.DATE_DESC.name)
-        }.getOrDefault(SortOption.DATE_DESC)
-    )
+    private val defaultGlobalSort: SortOption = runCatching {
+        SortOption.valueOf(uiPrefs.getString("sort_option", SortOption.DATE_DESC.name) ?: SortOption.DATE_DESC.name)
+    }.getOrDefault(SortOption.DATE_DESC)
+    private val _sortOption = MutableStateFlow(defaultGlobalSort)
+    private val _scopeSorts = MutableStateFlow(loadPersistedScopeSorts(defaultGlobalSort))
     private val _randomSeed = MutableStateFlow(
         uiPrefs.getLong("random_seed", 0L).takeIf { it != 0L } ?: System.currentTimeMillis()
     )
@@ -127,8 +131,28 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val _isScanning = MutableStateFlow(false)
     private val _hasAllFilesAccess = MutableStateFlow(StoragePermissions.hasAllFilesAccess(application))
     private var lastMediaAccess = StoragePermissions.hasMediaAccess(application)
-    private var lastScannedWithAllFiles = StoragePermissions.hasAllFilesAccess(application)
-    private var lastScannedWithMediaAccess = StoragePermissions.hasMediaAccess(application)
+    private var lastScannedWithAllFiles = uiPrefs.getBoolean(
+        "last_scanned_all_files",
+        StoragePermissions.hasAllFilesAccess(application)
+    )
+    private var lastScannedWithMediaAccess = uiPrefs.getBoolean(
+        "last_scanned_media_access",
+        StoragePermissions.hasMediaAccess(application)
+    )
+
+    private fun loadPersistedScopeSorts(fallback: SortOption): Map<String, SortOption> {
+        val result = LinkedHashMap<String, SortOption>()
+        for (key in KNOWN_SORT_SCOPES) {
+            val raw = uiPrefs.getString("sort_scope_$key", null)
+            val resolved = if (raw != null) {
+                runCatching { SortOption.valueOf(raw) }.getOrDefault(fallback)
+            } else {
+                fallback
+            }
+            result[key] = resolved
+        }
+        return result
+    }
 
     private val _conversionState = MutableStateFlow(ConversionUiState())
     val conversionState: StateFlow<ConversionUiState> = _conversionState.asStateFlow()
@@ -150,9 +174,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val librarySnapshotFlow = combine(
         fileRepository.allFilesFlow,
-        _sortOption,
+        _scopeSorts,
         _randomSeed
-    ) { all, sort, randomSeed ->
+    ) { all, scopeSorts, randomSeed ->
         val regular = ArrayList<ManagedFile>(all.size)
         val safe = ArrayList<ManagedFile>()
         val starred = ArrayList<ManagedFile>()
@@ -187,11 +211,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             summaries[cat] = CategorySummary(cat, catCounts[cat.ordinal], catBytes[cat.ordinal])
         }
 
+        val homeSort = scopeSorts["HOME"] ?: _sortOption.value
+        val starredSort = scopeSorts["STARRED"] ?: homeSort
+        val safeSort = scopeSorts["SAFE"] ?: homeSort
+
         LibrarySnapshot(
-            sortedRegular = applySort(regular, sort, randomSeed),
+            sortedRegular = sortFiles(regular, homeSort, randomSeed),
             recentFiles = regular.take(12),
-            sortedStarred = applySort(starred, sort, randomSeed),
-            sortedSafe = applySort(safe, sort, randomSeed),
+            sortedStarred = sortFiles(starred, starredSort, randomSeed),
+            sortedSafe = sortFiles(safe, safeSort, randomSeed),
             categorySummaries = summaries,
             storageStats = fileRepository.getStorageStats(totalIndexed)
         )
@@ -244,6 +272,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private data class FlagsUiState(
         val query: String,
         val sort: SortOption,
+        val scopeSorts: Map<String, SortOption>,
+        val randomSeed: Long,
         val selected: Set<String>,
         val safeUnlocked: Boolean,
         val scanning: Boolean,
@@ -253,6 +283,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val flagsUiFlow = combine(
         _searchQuery,
         _sortOption,
+        _scopeSorts,
+        _randomSeed,
         _selectedIds,
         _isSafeUnlocked,
         _isScanning,
@@ -262,10 +294,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         FlagsUiState(
             query = values[0] as String,
             sort = values[1] as SortOption,
-            selected = values[2] as Set<String>,
-            safeUnlocked = values[3] as Boolean,
-            scanning = values[4] as Boolean,
-            allAccess = values[5] as Boolean
+            scopeSorts = values[2] as Map<String, SortOption>,
+            randomSeed = values[3] as Long,
+            selected = values[4] as Set<String>,
+            safeUnlocked = values[5] as Boolean,
+            scanning = values[6] as Boolean,
+            allAccess = values[7] as Boolean
         )
     }
 
@@ -287,6 +321,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             conversionHistory = aux.history,
             searchQuery = flags.query,
             sortOption = flags.sort,
+            scopeSorts = flags.scopeSorts,
+            randomSeed = flags.randomSeed,
             selectedIds = flags.selected,
             themeMode = aux.theme,
             hasSafePin = !aux.pinHash.isNullOrEmpty(),
@@ -297,9 +333,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = FilesUiState(
             sortOption = _sortOption.value,
+            scopeSorts = _scopeSorts.value,
+            randomSeed = _randomSeed.value,
             hasAllFilesAccess = StoragePermissions.hasAllFilesAccess(application)
         )
     )
@@ -308,6 +346,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         AudioPlaybackController.init(getApplication())
+        AudioPlaybackController.setAudioLibraryProvider {
+            uiState.value.files.filter { com.example.ui.components.MediaFormats.isAudio(it) }
+        }
         AudioPlaybackController.setStarToggleHandler { file ->
             toggleStar(file)
         }
@@ -321,21 +362,20 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { fileRepository.purgeZeroByteCachedFiles() }
             runCatching { fileRepository.purgeExpiredTrash() }
             storageWatcher.start()
 
-            val storedSort = prefsRepo.sortOption.first()
-            if (storedSort != _sortOption.value && !uiPrefs.contains("sort_option")) {
-                _sortOption.value = storedSort
-            }
-
             val nonSafeCount = fileRepository.getNonSafeCount()
-            val hasInitial = prefsRepo.hasInitialScan.first()
-            val lastScan = prefsRepo.lastScanTime.first()
-            if (FileRepository.shouldAutoScanOnLaunch(nonSafeCount, hasInitial, lastScan)) {
+            val hasInitial = prefsRepo.hasInitialScan.first() || uiPrefs.getBoolean("has_initial_scan_fast", false)
+            val lastScan = maxOf(prefsRepo.lastScanTime.first(), uiPrefs.getLong("last_scan_wall_ms", 0L))
+            val hasAnyPerm = StoragePermissions.hasAllFilesAccess(getApplication()) ||
+                StoragePermissions.hasMediaAccess(getApplication())
+            if (hasAnyPerm && FileRepository.shouldAutoScanOnLaunch(nonSafeCount, hasInitial, lastScan)) {
                 lastAutoScanRealtimeMs = android.os.SystemClock.elapsedRealtime()
                 performManualScan(silent = true)
+            } else {
+                // Only clean zero-byte entries gently when not triggering a full launch scan
+                runCatching { fileRepository.purgeZeroByteCachedFiles() }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -345,8 +385,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     StoragePermissions.hasMediaAccess(getApplication())
                 if (hasPerm && !_isScanning.value) {
                     val count = fileRepository.getNonSafeCount()
-                    val hasInit = prefsRepo.hasInitialScan.first()
-                    val last = prefsRepo.lastScanTime.first()
+                    val hasInit = prefsRepo.hasInitialScan.first() || uiPrefs.getBoolean("has_initial_scan_fast", false)
+                    val last = maxOf(prefsRepo.lastScanTime.first(), uiPrefs.getLong("last_scan_wall_ms", 0L))
                     if (FileRepository.shouldAutoScanOnLaunch(count, hasInit, last)) {
                         lastAutoScanRealtimeMs = android.os.SystemClock.elapsedRealtime()
                         performManualScan(silent = true)
@@ -358,6 +398,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        AudioPlaybackController.setAudioLibraryProvider(null)
         AudioPlaybackController.setStarToggleHandler(null)
         storageWatcher.stop()
     }
@@ -368,7 +409,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun onResumeCheckPermission() {
         viewModelScope.launch {
             checkPermissionAndRescanIfNeeded(allowAutoScan = true)
-            // Re-check permission flags briefly after resume in case OEM AppOps lags
             delay(250L)
             checkPermissionAndRescanIfNeeded(allowAutoScan = false)
         }
@@ -390,8 +430,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             (elapsedNow - lastAutoScanRealtimeMs) >= FileRepository.AUTO_RESCAN_INTERVAL_MS
 
         val nonSafeCount = fileRepository.getNonSafeCount()
-        val hasInit = prefsRepo.hasInitialScan.first()
-        val lastScan = prefsRepo.lastScanTime.first()
+        val hasInit = prefsRepo.hasInitialScan.first() || uiPrefs.getBoolean("has_initial_scan_fast", false)
+        val lastScan = maxOf(prefsRepo.lastScanTime.first(), uiPrefs.getLong("last_scan_wall_ms", 0L))
         val duePeriodic = (nowAll || nowMedia) &&
             cooledDownInMemory &&
             FileRepository.shouldAutoScanOnLaunch(
@@ -427,13 +467,19 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 val count = fileRepository.performBackgroundScan()
                 lastScannedWithAllFiles = scanAll
                 lastScannedWithMediaAccess = scanMedia
+                uiPrefs.edit()
+                    .putBoolean("has_initial_scan_fast", true)
+                    .putLong("last_scan_wall_ms", System.currentTimeMillis())
+                    .putBoolean("last_scanned_all_files", scanAll)
+                    .putBoolean("last_scanned_media_access", scanMedia)
+                    .apply()
                 if (!silent) {
-                    _events.emit("Indexed $count file(s) · Live watchers active")
+                    _events.emit("Indexed $count file(s)")
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 val reason = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
-                _events.emit("Storage scan failed: $reason")
+                _events.emit("Scan failed: $reason")
             } finally {
                 runCatching { storageWatcher.restartFileObservers() }
                 _isScanning.value = false
@@ -461,16 +507,21 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery.value = query
     }
 
-    fun setSortOption(option: SortOption) {
+    fun setSortOption(option: SortOption, scopeKey: String = "HOME") {
         if (option == SortOption.RANDOM) {
             val seed = System.currentTimeMillis()
             _randomSeed.value = seed
             uiPrefs.edit().putLong("random_seed", seed).apply()
         }
-        _sortOption.value = option
-        uiPrefs.edit().putString("sort_option", option.name).apply()
-        viewModelScope.launch {
-            prefsRepo.setSortOption(option)
+        val updatedMap = _scopeSorts.value.toMutableMap().apply {
+            put(scopeKey, option)
+        }
+        _scopeSorts.value = updatedMap
+        uiPrefs.edit().putString("sort_scope_$scopeKey", option.name).apply()
+        if (scopeKey == "HOME") {
+            _sortOption.value = option
+            uiPrefs.edit().putString("sort_option", option.name).apply()
+            viewModelScope.launch { prefsRepo.setSortOption(option) }
         }
     }
 
@@ -558,9 +609,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             val moved = fileRepository.moveFilesToTrashWithoutRescan(files)
             _selectedIds.value = _selectedIds.value - deletedIds
             if (moved > 0) {
-                _events.emit("Moved $moved file(s) to Trash (auto-deletes in 48h)")
+                _events.emit(if (moved == 1) "Moved to Trash" else "Moved $moved to Trash")
             } else {
-                _events.emit("Could not move selected file(s) to Trash")
+                _events.emit("Could not move to Trash")
             }
         }
     }
@@ -572,14 +623,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             val res = fileRepository.moveFilesToFolder(files, targetRelativeDir)
             _selectedIds.value = _selectedIds.value - movedIds
             when {
-                res.transferredCount > 0 && res.alreadyInTargetCount > 0 ->
-                    _events.emit("Moved ${res.transferredCount} file(s) to ${res.targetLabel} (${res.alreadyInTargetCount} already there)")
                 res.transferredCount > 0 ->
-                    _events.emit("Moved ${res.transferredCount} file(s) to ${res.targetLabel}")
+                    _events.emit("Moved to ${res.targetLabel}")
                 res.alreadyInTargetCount > 0 && res.failedCount == 0 ->
-                    _events.emit("Selected file(s) already in ${res.targetLabel}")
+                    _events.emit("Already in ${res.targetLabel}")
                 else ->
-                    _events.emit("Could not move selected file(s) to ${res.targetLabel}")
+                    _events.emit("Could not move to ${res.targetLabel}")
             }
         }
     }
@@ -591,9 +640,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             val res = fileRepository.copyFilesToFolder(files, targetRelativeDir)
             _selectedIds.value = _selectedIds.value - ids
             if (res.transferredCount > 0) {
-                _events.emit("Copied ${res.transferredCount} file(s) to ${res.targetLabel}")
+                _events.emit("Copied to ${res.targetLabel}")
             } else {
-                _events.emit("Could not copy selected file(s) to ${res.targetLabel}")
+                _events.emit("Could not copy to ${res.targetLabel}")
             }
         }
     }
@@ -1089,21 +1138,34 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         list: List<ManagedFile>,
         option: SortOption,
         randomSeed: Long = 0L
-    ): List<ManagedFile> {
-        return when (option) {
-            SortOption.DATE_DESC -> list // Room query already returns rows ordered by lastModified DESC
-            SortOption.NAME_ASC -> list.sortedBy { it.name.lowercase() }
-            SortOption.NAME_DESC -> list.sortedByDescending { it.name.lowercase() }
-            SortOption.SIZE_DESC -> list.sortedByDescending { it.sizeBytes }
-            SortOption.SIZE_ASC -> list.sortedBy { it.sizeBytes }
-            SortOption.TYPE_ASC -> list.sortedWith(compareBy({ it.extension.lowercase() }, { it.name.lowercase() }))
-            SortOption.RANDOM -> {
-                val seedInt = (randomSeed xor (randomSeed ushr 32)).toInt()
-                list.sortedBy { file ->
-                    var x = file.id.hashCode() xor seedInt
-                    x = (x xor (x ushr 16)) * 0x45d9f3b
-                    x = (x xor (x ushr 16)) * 0x45d9f3b
-                    x xor (x ushr 16)
+    ): List<ManagedFile> = sortFiles(list, option, randomSeed)
+
+    companion object {
+        private val KNOWN_SORT_SCOPES = listOf(
+            "HOME", "RECENT", "STARRED", "INTERNAL", "SAFE",
+            "IMAGES", "VIDEOS", "AUDIO", "DOCUMENTS", "DOWNLOADS", "ARCHIVES"
+        )
+
+        fun sortFiles(
+            list: List<ManagedFile>,
+            option: SortOption,
+            randomSeed: Long = 0L
+        ): List<ManagedFile> {
+            return when (option) {
+                SortOption.DATE_DESC -> list.sortedByDescending { it.lastModified }
+                SortOption.NAME_ASC -> list.sortedBy { it.name.lowercase() }
+                SortOption.NAME_DESC -> list.sortedByDescending { it.name.lowercase() }
+                SortOption.SIZE_DESC -> list.sortedByDescending { it.sizeBytes }
+                SortOption.SIZE_ASC -> list.sortedBy { it.sizeBytes }
+                SortOption.TYPE_ASC -> list.sortedWith(compareBy({ it.extension.lowercase() }, { it.name.lowercase() }))
+                SortOption.RANDOM -> {
+                    val seedInt = (randomSeed xor (randomSeed ushr 32)).toInt()
+                    list.sortedBy { file ->
+                        var x = file.id.hashCode() xor seedInt
+                        x = (x xor (x ushr 16)) * 0x45d9f3b
+                        x = (x xor (x ushr 16)) * 0x45d9f3b
+                        x xor (x ushr 16)
+                    }
                 }
             }
         }

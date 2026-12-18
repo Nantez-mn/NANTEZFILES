@@ -180,7 +180,7 @@ fun TrashScreen(
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "Deleted items remain in Trash for 48 hours before automatic removal. Long-press to select multiple items.",
+                            text = "Deleted items remain in Trash for 48 hours before automatic removal.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )

@@ -1,25 +1,35 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,21 +79,28 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.model.AudioPlaylist
 import com.example.model.FileCategory
@@ -92,6 +109,10 @@ import com.example.model.FolderItem
 import com.example.model.ManagedFile
 import com.example.model.SortOption
 import com.example.ui.FilesUiState
+import com.example.ui.FilesViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.FileOverflowMenu
@@ -115,6 +136,7 @@ sealed interface BrowserScope {
 fun FileBrowserScreen(
     scope: BrowserScope,
     uiState: FilesUiState,
+    currentSortOption: SortOption = uiState.sortOption,
     listDirectories: suspend (String) -> List<FolderItem>,
     onBack: () -> Unit,
     onOpenSecretSafe: () -> Unit = {},
@@ -163,11 +185,10 @@ fun FileBrowserScreen(
     var browserQuery by remember(scope) { mutableStateOf("") }
     val defaultGrid = scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES)
     var isGridView by remember(scope) { mutableStateOf(initialIsGrid ?: defaultGrid) }
-    var selectedVideoCategory by remember(scope) { mutableStateOf("All") }
-
     val isAudioCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.AUDIO
     val isVideoCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.VIDEOS
     val isImageCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.IMAGES
+    var selectedFolderCategory by remember(scope) { mutableStateOf("All") }
     var audioSectionTab by remember(scope) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
     var openedPlaylistId by remember(scope) { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -181,7 +202,7 @@ fun FileBrowserScreen(
             uiState.selectedIds.isNotEmpty() -> onClearSelection()
             isAudioCategoryScreen && openedPlaylistId != null -> openedPlaylistId = null
             isAudioCategoryScreen && audioSectionTab == 1 -> audioSectionTab = 0
-            isVideoCategoryScreen && selectedVideoCategory != "All" -> selectedVideoCategory = "All"
+            (isVideoCategoryScreen || isImageCategoryScreen) && selectedFolderCategory != "All" -> selectedFolderCategory = "All"
             browserQuery.isNotEmpty() -> browserQuery = ""
             scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty() -> {
                 currentRelDir = currentRelDir.substringBeforeLast('/', "")
@@ -194,16 +215,16 @@ fun FileBrowserScreen(
         enabled = showSortMenu ||
             uiState.selectedIds.isNotEmpty() ||
             (isAudioCategoryScreen && (openedPlaylistId != null || audioSectionTab == 1)) ||
-            (isVideoCategoryScreen && selectedVideoCategory != "All") ||
+            ((isVideoCategoryScreen || isImageCategoryScreen) && selectedFolderCategory != "All") ||
             browserQuery.isNotEmpty() ||
             (scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty())
     ) {
         stepBackOrExit()
     }
 
-    val baseFiles = remember(scope, uiState.files, uiState.starredFiles, currentRelDir) {
-        when (scope) {
-            BrowserScope.RecentAll -> uiState.files.sortedByDescending { it.lastModified }
+    val baseFiles = remember(scope, uiState.files, uiState.starredFiles, currentRelDir, currentSortOption, uiState.randomSeed) {
+        val raw = when (scope) {
+            BrowserScope.RecentAll -> uiState.files
             is BrowserScope.Category -> {
                 if (scope.category == FileCategory.DOWNLOADS) {
                     uiState.files.filter { it.isInDownloads || it.category == FileCategory.DOWNLOADS }
@@ -220,36 +241,57 @@ fun FileBrowserScreen(
                 }
             }
         }
+        FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
     }
 
-    val videoCategories = remember(baseFiles, isVideoCategoryScreen) {
-        if (!isVideoCategoryScreen) {
-            emptyList()
-        } else {
-            val baseCats = linkedSetOf("All", "Camera", "Downloads", "Movies", "Recordings", "Short Clips")
-            val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
-            baseFiles.map { it.parentFolder.trim() }
-                .filter { it.isNotBlank() }
-                .groupingBy { it }
-                .eachCount()
-                .entries
-                .sortedByDescending { it.value }
-                .forEach { (folderName, _) ->
-                    if (seenLower.add(folderName.lowercase())) {
-                        baseCats.add(folderName)
+    val mediaFolderCategories = remember(baseFiles, isVideoCategoryScreen, isImageCategoryScreen) {
+        when {
+            isVideoCategoryScreen -> {
+                val baseCats = linkedSetOf("All", "Camera", "Downloads", "Movies", "Recordings", "Short Clips")
+                val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
+                baseFiles.map { it.parentFolder.trim() }
+                    .filter { it.isNotBlank() }
+                    .groupingBy { it }
+                    .eachCount()
+                    .entries
+                    .sortedByDescending { it.value }
+                    .forEach { (folderName, _) ->
+                        if (seenLower.add(folderName.lowercase())) {
+                            baseCats.add(folderName)
+                        }
                     }
-                }
-            baseCats.toList()
+                baseCats.toList()
+            }
+            isImageCategoryScreen -> {
+                val baseCats = linkedSetOf("All", "Camera", "Screenshots", "Downloads", "Pictures")
+                val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
+                baseFiles.map { it.parentFolder.trim() }
+                    .filter { it.isNotBlank() }
+                    .groupingBy { it }
+                    .eachCount()
+                    .entries
+                    .sortedByDescending { it.value }
+                    .forEach { (folderName, _) ->
+                        if (seenLower.add(folderName.lowercase())) {
+                            baseCats.add(folderName)
+                        }
+                    }
+                baseCats.toList()
+            }
+            else -> emptyList()
         }
     }
 
-    val displayedFiles = remember(baseFiles, browserQuery, selectedVideoCategory, isVideoCategoryScreen) {
-        val byVideoCategory = if (!isVideoCategoryScreen || selectedVideoCategory == "All") {
+    val displayedFiles = remember(baseFiles, browserQuery, selectedFolderCategory, isVideoCategoryScreen, isImageCategoryScreen) {
+        val byFolderCategory = if ((!isVideoCategoryScreen && !isImageCategoryScreen) || selectedFolderCategory == "All") {
             baseFiles
         } else {
-            when (selectedVideoCategory) {
+            when (selectedFolderCategory) {
                 "Camera" -> baseFiles.filter {
                     it.relativePath.contains("DCIM", true) || it.parentFolder.contains("Camera", true)
+                }
+                "Screenshots" -> baseFiles.filter {
+                    it.relativePath.contains("Screenshot", true) || it.parentFolder.contains("Screenshot", true)
                 }
                 "Downloads" -> baseFiles.filter {
                     it.isInDownloads || it.parentFolder.contains("Download", true)
@@ -257,16 +299,19 @@ fun FileBrowserScreen(
                 "Movies" -> baseFiles.filter {
                     it.relativePath.contains("Movies", true) || it.parentFolder.contains("Movies", true)
                 }
+                "Pictures" -> baseFiles.filter {
+                    it.relativePath.contains("Pictures", true) || it.parentFolder.equals("Pictures", ignoreCase = true)
+                }
                 "Recordings" -> baseFiles.filter {
                     it.relativePath.contains("Screen", true) || it.relativePath.contains("Record", true)
                 }
                 "Short Clips" -> baseFiles.filter { it.sizeBytes <= 8L * 1024L * 1024L }
-                else -> baseFiles.filter { it.parentFolder.equals(selectedVideoCategory, ignoreCase = true) }
+                else -> baseFiles.filter { it.parentFolder.equals(selectedFolderCategory, ignoreCase = true) }
             }
         }
         val q = browserQuery.trim()
-        if (q.isEmpty()) byVideoCategory else {
-            byVideoCategory.filter {
+        if (q.isEmpty()) byFolderCategory else {
+            byFolderCategory.filter {
                 it.name.contains(q, ignoreCase = true) ||
                     it.parentFolder.contains(q, ignoreCase = true) ||
                     it.extension.contains(q, ignoreCase = true)
@@ -439,7 +484,7 @@ fun FileBrowserScreen(
                         Column {
                             Text(title, style = MaterialTheme.typography.titleLarge)
                             Text(
-                                text = "${displayedFiles.size} file(s) · Long-press to multi-select",
+                                text = "${displayedFiles.size} file(s)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -474,8 +519,8 @@ fun FileBrowserScreen(
                                         text = {
                                             Text(
                                                 opt.label,
-                                                fontWeight = if (opt == uiState.sortOption) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (opt == uiState.sortOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                fontWeight = if (opt == currentSortOption) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (opt == currentSortOption) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                             )
                                         },
                                         onClick = {
@@ -544,8 +589,11 @@ fun FileBrowserScreen(
                     onValueChange = { browserQuery = it },
                     placeholder = {
                         Text(
-                            if (isVideoCategoryScreen) "Search videos by name or folder…"
-                            else "Search in $title…"
+                            when {
+                                isVideoCategoryScreen -> "Search videos by name or folder…"
+                                isImageCategoryScreen -> "Search images by name or folder…"
+                                else -> "Search in $title…"
+                            }
                         )
                     },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
@@ -565,16 +613,16 @@ fun FileBrowserScreen(
                 )
             }
 
-            // Pinned Auto-detected Video top folders / category filter chips
-            if (isVideoCategoryScreen && videoCategories.isNotEmpty()) {
+            // Pinned Auto-detected top folders / category filter chips for Videos and Images
+            if ((isVideoCategoryScreen || isImageCategoryScreen) && mediaFolderCategories.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(videoCategories) { cat ->
+                    items(mediaFolderCategories) { cat ->
                         FilterChip(
-                            selected = selectedVideoCategory == cat,
-                            onClick = { selectedVideoCategory = cat },
+                            selected = selectedFolderCategory == cat,
+                            onClick = { selectedFolderCategory = cat },
                             label = { Text(cat) }
                         )
                     }
@@ -606,18 +654,23 @@ fun FileBrowserScreen(
                 }
             }
 
-            LazyColumn(
+            val listState = rememberLazyListState()
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 8.dp,
-                    bottom = if (activeAudioId != null) 104.dp else 20.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth()
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = if (activeAudioId != null) 104.dp else 20.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
 
             if (subDirectories.isNotEmpty()) {
                 items(subDirectories, key = { "dir_${it.absolutePath}" }) { folder ->
@@ -916,6 +969,7 @@ fun FileBrowserScreen(
                                 isSelected = selected,
                                 inSelectionMode = inSelectionMode,
                                 compactFourCol = (gridColumns == 4),
+                                hideFilenameShowSizeOnly = isVideoCategoryScreen,
                                 isActivePlayingTrack = isActiveTrack,
                                 isAudioPlaying = isAudioPlaying,
                                 onClick = {
@@ -997,6 +1051,17 @@ fun FileBrowserScreen(
                     )
                 }
             }
+            }
+            FastScrollEdgeBar(
+                listState = listState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(
+                        top = 8.dp,
+                        bottom = if (activeAudioId != null) 104.dp else 16.dp
+                    )
+            )
             }
         }
     }
@@ -1310,6 +1375,7 @@ private fun BrowserGridFileCard(
     isSelected: Boolean,
     inSelectionMode: Boolean,
     compactFourCol: Boolean = false,
+    hideFilenameShowSizeOnly: Boolean = false,
     isActivePlayingTrack: Boolean = false,
     isAudioPlaying: Boolean = false,
     onClick: () -> Unit,
@@ -1390,6 +1456,7 @@ private fun BrowserGridFileCard(
                         shape = CircleShape,
                         color = Color(0x99161124),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(if (compactFourCol) 24.dp else 32.dp)
                             .clip(CircleShape)
                             .clickable { menuExpanded = true }
@@ -1435,28 +1502,181 @@ private fun BrowserGridFileCard(
                 )
             }
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(if (compactFourCol) 5.dp else 10.dp)
-            ) {
-                Text(
-                    text = file.name,
-                    style = if (compactFourCol) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!compactFourCol) {
+            if (hideFilenameShowSizeOnly) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xAA120D1F),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(5.dp)
+                ) {
                     Text(
-                        text = "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFE0D6F5),
+                        text = FileUtils.formatFileSize(file.sizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(if (compactFourCol) 5.dp else 10.dp)
+                ) {
+                    Text(
+                        text = file.name,
+                        style = if (compactFourCol) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!compactFourCol) {
+                        Text(
+                            text = "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFE0D6F5),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun FastScrollEdgeBar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier
+) {
+    val totalItems by remember {
+        derivedStateOf { listState.layoutInfo.totalItemsCount }
+    }
+    if (totalItems <= 6) return
+
+    val scrollFraction by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val count = layoutInfo.totalItemsCount
+            val visibleCount = layoutInfo.visibleItemsInfo.size
+            val maxFirst = (count - visibleCount).coerceAtLeast(1)
+            val first = layoutInfo.visibleItemsInfo.firstOrNull()
+            val itemFraction = if (first != null && first.size > 0) {
+                (-first.offset.toFloat() / first.size.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            ((listState.firstVisibleItemIndex.toFloat() + itemFraction) / maxFirst.toFloat()).coerceIn(0f, 1f)
+        }
+    }
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var isVisible by remember { mutableStateOf(false) }
+    var activityTick by remember { mutableIntStateOf(0) }
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(listState.isScrollInProgress, isDragging, activityTick) {
+        if (listState.isScrollInProgress || isDragging) {
+            isVisible = true
+        } else if (isVisible) {
+            delay(2000L)
+            isVisible = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .width(48.dp)
+                .fillMaxHeight()
+                .testTag("fast_scroll_edge_bar")
+        ) {
+            val density = LocalDensity.current
+            val thumbHeightDp = 52.dp
+            val maxTravelPx = with(density) { (maxHeight - thumbHeightDp).toPx().coerceAtLeast(1f) }
+            val activeFraction = if (isDragging) dragFraction else scrollFraction
+            val offsetYPx = (activeFraction * maxTravelPx).roundToInt()
+
+            fun jumpToFraction(yPx: Float) {
+                val frac = (yPx / maxTravelPx).coerceIn(0f, 1f)
+                dragFraction = frac
+                val targetIndex = (frac * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+                coroutineScope.launch {
+                    listState.scrollToItem(targetIndex)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(totalItems, maxTravelPx) {
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                isDragging = true
+                                isVisible = true
+                                activityTick++
+                                jumpToFraction(offset.y)
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                activityTick++
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                activityTick++
+                            },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                activityTick++
+                                jumpToFraction(change.position.y)
+                            }
+                        )
+                    }
+                    .pointerInput(totalItems, maxTravelPx) {
+                        detectTapGestures { offset ->
+                            isVisible = true
+                            activityTick++
+                            jumpToFraction(offset.y)
+                        }
+                    }
+            ) {
+                // Subtle slim rail
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 6.dp)
+                        .width(4.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                )
+
+                // Draggable fast-scroll thumb pill
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isDragging) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                    },
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 4.dp)
+                        .offset { IntOffset(0, offsetYPx) }
+                        .width(if (isDragging) 14.dp else 10.dp)
+                        .height(thumbHeightDp)
+                ) {}
+            }
+        }
+    }
+}
+
