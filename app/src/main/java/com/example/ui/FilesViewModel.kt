@@ -85,6 +85,8 @@ data class FilesUiState(
     val hasSafePin: Boolean = false,
     val isSafeUnlocked: Boolean = false,
     val isScanning: Boolean = false,
+    val scanProgress: Float = 0f,
+    val scanStatus: String = "Preparing storage…",
     val hasAllFilesAccess: Boolean = false,
     val lastScanTime: Long = 0L
 ) {
@@ -277,6 +279,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val selected: Set<String>,
         val safeUnlocked: Boolean,
         val scanning: Boolean,
+        val scanProgress: Float,
+        val scanStatus: String,
         val allAccess: Boolean
     )
 
@@ -288,6 +292,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _selectedIds,
         _isSafeUnlocked,
         _isScanning,
+        fileRepository.scanProgressFlow,
+        fileRepository.scanStatusFlow,
         _hasAllFilesAccess
     ) { values ->
         @Suppress("UNCHECKED_CAST")
@@ -299,7 +305,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             selected = values[4] as Set<String>,
             safeUnlocked = values[5] as Boolean,
             scanning = values[6] as Boolean,
-            allAccess = values[7] as Boolean
+            scanProgress = values[7] as Float,
+            scanStatus = values[8] as String,
+            allAccess = values[9] as Boolean
         )
     }
 
@@ -328,6 +336,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             hasSafePin = !aux.pinHash.isNullOrEmpty(),
             isSafeUnlocked = flags.safeUnlocked,
             isScanning = flags.scanning,
+            scanProgress = flags.scanProgress,
+            scanStatus = flags.scanStatus,
             hasAllFilesAccess = flags.allAccess,
             lastScanTime = aux.lastScan
         )
@@ -362,6 +372,19 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            val currentVersionCode = runCatching {
+                val pInfo = getApplication<Application>().packageManager.getPackageInfo(
+                    getApplication<Application>().packageName,
+                    0
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pInfo.longVersionCode
+                else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+            }.getOrDefault(1L)
+            val savedVersionCode = uiPrefs.getLong("last_app_version_code", -1L)
+            if (savedVersionCode != currentVersionCode) {
+                uiPrefs.edit().putLong("last_app_version_code", currentVersionCode).apply()
+            }
+
             runCatching { fileRepository.purgeExpiredTrash() }
             storageWatcher.start()
 

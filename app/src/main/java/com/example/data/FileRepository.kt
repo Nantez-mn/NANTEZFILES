@@ -29,6 +29,9 @@ import com.example.util.FileUtils
 import com.example.util.StoragePermissions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -45,6 +48,12 @@ class FileRepository(
     private val playlistDao: PlaylistDao,
     private val prefsRepository: UserPreferencesRepository
 ) {
+
+    private val _scanProgressFlow = MutableStateFlow(0f)
+    val scanProgressFlow: StateFlow<Float> = _scanProgressFlow.asStateFlow()
+
+    private val _scanStatusFlow = MutableStateFlow("Preparing storage…")
+    val scanStatusFlow: StateFlow<String> = _scanStatusFlow.asStateFlow()
 
     val vaultRoot: File by lazy {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
@@ -217,6 +226,8 @@ class FileRepository(
      * Only runs on startup / permission grant / explicit manual refresh — NEVER on file delete.
      */
     suspend fun performBackgroundScan(): Int = withContext(Dispatchers.IO) {
+        _scanProgressFlow.value = 0.04f
+        _scanStatusFlow.value = "Preparing storage…"
         prefsRepository.markScanStarted(System.currentTimeMillis())
         cachedFileDao.deleteZeroByteFiles()
         val primaryRootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
@@ -283,7 +294,16 @@ class FileRepository(
             }
         }
 
-        for ((collectionUri, fixedCategory) in fastCollections) {
+        val fastCount = fastCollections.size.coerceAtLeast(1)
+        fastCollections.forEachIndexed { idx, (collectionUri, fixedCategory) ->
+            _scanStatusFlow.value = when (fixedCategory) {
+                FileCategory.IMAGES -> "Loading photos…"
+                FileCategory.VIDEOS -> "Loading videos…"
+                FileCategory.AUDIO -> "Loading audio tracks…"
+                else -> "Loading downloads…"
+            }
+            val startP = 0.06f + (0.44f * idx / fastCount)
+            val endP = 0.06f + (0.44f * (idx + 1) / fastCount)
             scanMediaStoreCollection(
                 collectionUri = collectionUri,
                 fixedCategory = fixedCategory,
@@ -292,17 +312,25 @@ class FileRepository(
                 starredIds = starredIds,
                 seenDiskPaths = seenDiskPaths,
                 seenMediaUris = seenMediaUris,
-                onEntity = { entity -> recordNonSafe(entity) }
+                onEntity = { entity -> recordNonSafe(entity) },
+                onProgress = { frac ->
+                    _scanProgressFlow.value = (startP + (endP - startP) * frac).coerceIn(0.05f, 0.99f)
+                }
             )
         }
 
         // Flush Photos/Videos/Audio/Downloads right away so UI populates almost instantaneously
         flushNonSafeBatch(force = true)
+        _scanProgressFlow.value = 0.52f
+        _scanStatusFlow.value = "Indexing documents & folders…"
         if (totalIndexed > 0) {
             prefsRepository.markScanCompleted(System.currentTimeMillis())
         }
 
-        for ((collectionUri, fixedCategory) in extraCollections) {
+        val extraCount = extraCollections.size.coerceAtLeast(1)
+        extraCollections.forEachIndexed { idx, (collectionUri, fixedCategory) ->
+            val startP = 0.52f + (0.22f * idx / extraCount)
+            val endP = 0.52f + (0.22f * (idx + 1) / extraCount)
             scanMediaStoreCollection(
                 collectionUri = collectionUri,
                 fixedCategory = fixedCategory,
@@ -311,16 +339,24 @@ class FileRepository(
                 starredIds = starredIds,
                 seenDiskPaths = seenDiskPaths,
                 seenMediaUris = seenMediaUris,
-                onEntity = { entity -> recordNonSafe(entity) }
+                onEntity = { entity -> recordNonSafe(entity) },
+                onProgress = { frac ->
+                    _scanProgressFlow.value = (startP + (endP - startP) * frac).coerceIn(0.52f, 0.74f)
+                }
             )
         }
         flushNonSafeBatch(force = true)
+        _scanProgressFlow.value = 0.75f
 
         // 2. Direct File API traversal across primary external storage and any SD/external volumes
         if (hasAllFiles) {
+            _scanStatusFlow.value = "Scanning storage folders…"
             val storageRoots = getAllMountedStorageRoots()
             val visitedDirs = HashSet<String>(1024)
-            for (rootDir in storageRoots) {
+            val rootCount = storageRoots.size.coerceAtLeast(1)
+            storageRoots.forEachIndexed { idx, rootDir ->
+                val startP = 0.75f + (0.20f * idx / rootCount)
+                val endP = 0.75f + (0.20f * (idx + 1) / rootCount)
                 traverseExternalDirectory(
                     dir = rootDir,
                     root = rootDir,
@@ -328,12 +364,17 @@ class FileRepository(
                     starredIds = starredIds,
                     seenDiskPaths = seenDiskPaths,
                     visitedDirs = visitedDirs,
-                    onEntity = { entity -> recordNonSafe(entity) }
+                    onEntity = { entity -> recordNonSafe(entity) },
+                    onRootProgress = { frac ->
+                        _scanProgressFlow.value = (startP + (endP - startP) * frac).coerceIn(0.75f, 0.95f)
+                    }
                 )
             }
         }
 
         // 3. Also scan app-private vaultRoot & Safe Folder
+        _scanProgressFlow.value = 0.96f
+        _scanStatusFlow.value = "Finalizing library…"
         val vaultVisitedDirs = HashSet<String>(64)
         traverseAppVaultDirectory(
             dir = vaultRoot,
@@ -370,6 +411,8 @@ class FileRepository(
             }
         }
         prefsRepository.markScanCompleted(System.currentTimeMillis())
+        _scanProgressFlow.value = 1f
+        _scanStatusFlow.value = "Library ready"
         totalIndexed
     }
 
@@ -1302,7 +1345,8 @@ class FileRepository(
         starredIds: Set<String>,
         seenDiskPaths: MutableSet<String>,
         seenMediaUris: MutableSet<String>,
-        onEntity: suspend (CachedFileEntity) -> Unit
+        onEntity: suspend (CachedFileEntity) -> Unit,
+        onProgress: (Float) -> Unit = {}
     ) {
         val fullProjection = buildList {
             add(MediaStore.MediaColumns._ID)
@@ -1361,9 +1405,14 @@ class FileRepository(
                     c.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED)
                 } else -1
 
+                val rowCount = c.count.coerceAtLeast(1)
                 var scannedInCollection = 0
                 while (c.moveToNext()) {
-                    if (++scannedInCollection % 500 == 0) yield()
+                    scannedInCollection++
+                    if (scannedInCollection % 60 == 0) {
+                        onProgress((scannedInCollection.toFloat() / rowCount.toFloat()).coerceIn(0f, 1f))
+                    }
+                    if (scannedInCollection % 500 == 0) yield()
                     if (idCol < 0 || nameCol < 0) continue
                     val rowId = c.getLong(idCol)
                     val name = c.getString(nameCol) ?: continue
@@ -1384,10 +1433,9 @@ class FileRepository(
                     val modSec = if (modCol >= 0) c.getLong(modCol) else 0L
                     val rawMime = if (mimeCol >= 0) c.getString(mimeCol) else null
 
-                    // Reload 0-byte MediaStore entries from disk/AFD before skipping
-                    var fileOnDisk: File? = null
-                    if ((fixedCategory == null || rawSize <= 0L) && normalizedPath.isNotBlank()) {
-                        fileOnDisk = File(normalizedPath)
+                    // Only stat disk when MediaStore lacks size or MIME type (avoids 10k+ redundant stat() syscalls)
+                    if ((rawSize <= 0L || rawMime.isNullOrBlank()) && normalizedPath.isNotBlank()) {
+                        val fileOnDisk = File(normalizedPath)
                         if (fileOnDisk.isDirectory) continue
                         if (hasAllFiles && !fileOnDisk.exists()) continue
                     }
@@ -1411,12 +1459,7 @@ class FileRepository(
                     val starred = starredIds.contains(canonicalId) ||
                         (dataPath.isNotBlank() && starredIds.contains(dataPath)) ||
                         starredIds.contains(contentUriStr)
-                    val lastModMs = if (modSec > 0L) {
-                        modSec * 1000L
-                    } else {
-                        (fileOnDisk ?: normalizedPath.takeIf { it.isNotBlank() }?.let(::File))?.lastModified()
-                            ?: System.currentTimeMillis()
-                    }
+                    val lastModMs = if (modSec > 0L) modSec * 1000L else System.currentTimeMillis()
 
                     val entity = buildMediaStoreEntity(
                         id = canonicalId,
@@ -1433,6 +1476,7 @@ class FileRepository(
                     )
                     onEntity(entity)
                 }
+                onProgress(1f)
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
@@ -1500,7 +1544,8 @@ class FileRepository(
         seenDiskPaths: MutableSet<String>,
         visitedDirs: MutableSet<String>,
         onEntity: suspend (CachedFileEntity) -> Unit,
-        depth: Int = 0
+        depth: Int = 0,
+        onRootProgress: (Float) -> Unit = {}
     ) {
         if (depth > 32) return
         val dirPath = dir.absolutePath
@@ -1524,8 +1569,12 @@ class FileRepository(
                 dirEntries
             }
 
+            val rootTotal = if (depth == 0) ordered.size.coerceAtLeast(1) else 1
             var stepCounter = 0
             for (childPath in ordered) {
+                if (depth == 0) {
+                    onRootProgress((stepCounter.toFloat() / rootTotal.toFloat()).coerceIn(0f, 1f))
+                }
                 if (++stepCounter % 350 == 0) yield()
                 val childAbs = childPath.toString()
                 if (isIgnoredSystemPath(childAbs)) continue

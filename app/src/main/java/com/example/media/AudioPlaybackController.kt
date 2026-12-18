@@ -238,6 +238,9 @@ object AudioPlaybackController {
     private var savedQueueIds: List<String> = emptyList()
     private var lastPersistRealtimeMs: Long = 0L
     private var lastVideoResumePersistRtMs: Long = 0L
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var consecutiveErrorSkips: Int = 0
+    private var restoreAudioJob: Job? = null
 
     @Volatile
     private var preferredAudioDevice: AudioDeviceInfo? = null
@@ -568,6 +571,104 @@ object AudioPlaybackController {
     }
 
     private fun isPlayableMedia(file: ManagedFile): Boolean = file.sizeBytes > 0L
+
+    private fun acquireCpuWakeLock(ctx: Context) {
+        runCatching {
+            val lock = cpuWakeLock ?: (ctx.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nantez:AudioPlaybackWakeLock")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { cpuWakeLock = it }
+            lock?.acquire(30L * 60L * 1000L)
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            cpuWakeLock?.let { if (it.isHeld) it.release() }
+        }
+    }
+
+    private fun findTrackIndexInQueue(file: ManagedFile, list: List<ManagedFile>): Int {
+        val exact = list.indexOfFirst { it.id == file.id }
+        if (exact >= 0) return exact
+        if (file.uriString.isNotBlank()) {
+            val byUri = list.indexOfFirst { it.uriString == file.uriString }
+            if (byUri >= 0) return byUri
+        }
+        return -1
+    }
+
+    private fun resolveContinuationQueue(
+        currentFile: ManagedFile,
+        currentPlaylist: List<ManagedFile>,
+        isVideo: Boolean
+    ): List<ManagedFile> {
+        val base = currentPlaylist.filter(::isPlayableMedia)
+        if (isVideo || base.size > 1) return base
+        val libraryAudio = audioLibraryProvider?.invoke()?.filter(::isPlayableMedia).orEmpty()
+        if (libraryAudio.isEmpty()) return base
+        return if (libraryAudio.any { it.id == currentFile.id }) libraryAudio else listOf(currentFile) + libraryAudio
+    }
+
+    fun resumeOrPlayLastAudio(context: Context): Boolean {
+        init(context)
+        val appCtx = context.applicationContext
+        val st = _state.value
+        val player = mediaPlayer
+        if (player != null && st.isPrepared) {
+            if (!st.isPlaying) {
+                togglePlayPause()
+            }
+            return true
+        }
+        val existing = st.currentFile
+        if (existing != null && !st.isVideo) {
+            val queue = resolveContinuationQueue(existing, st.playlist, isVideo = false).ifEmpty { listOf(existing) }
+            val resumeSeek = restoredPendingSeekMs.coerceAtLeast(st.positionMs)
+            restoredPendingSeekMs = 0
+            startTrackInternal(
+                ctx = appCtx,
+                file = existing,
+                playlist = queue,
+                queueTitle = st.activeQueueTitle,
+                isVideo = false,
+                initialCover = st.albumArt,
+                initialSeekMs = resumeSeek
+            )
+            return true
+        }
+        val prefs = playbackPrefs ?: return false
+        val lastId = prefs.getString("last_audio_id", null)?.takeIf { it.isNotBlank() } ?: return false
+        val lastName = prefs.getString("last_audio_name", null)?.takeIf { it.isNotBlank() } ?: return false
+        val restored = ManagedFile(
+            id = lastId,
+            name = lastName,
+            extension = prefs.getString("last_audio_ext", "") ?: "",
+            mimeType = prefs.getString("last_audio_mime", "audio/*") ?: "audio/*",
+            sizeBytes = prefs.getLong("last_audio_size", 0L),
+            lastModified = prefs.getLong("last_audio_modified", 0L),
+            uriString = prefs.getString("last_audio_uri", "") ?: "",
+            mediaContentUri = prefs.getString("last_audio_media_uri", "") ?: "",
+            parentFolder = prefs.getString("last_audio_parent", "Audio") ?: "Audio",
+            relativePath = prefs.getString("last_audio_rel", lastName) ?: lastName,
+            category = FileCategory.AUDIO,
+            origin = FileOrigin.EXTERNAL_STORAGE,
+            isStarred = prefs.getBoolean("last_audio_starred", false),
+            sourceTag = prefs.getString("last_audio_source_tag", "Audio") ?: "Audio"
+        )
+        val savedPos = prefs.getInt("last_audio_pos_ms", 0).coerceAtLeast(0)
+        val savedQueueTitle = prefs.getString("last_audio_queue_title", "All Tracks") ?: "All Tracks"
+        val queue = audioLibraryProvider?.invoke()?.let { buildRestoredQueue(restored, it) } ?: listOf(restored)
+        startTrackInternal(
+            ctx = appCtx,
+            file = restored,
+            playlist = queue,
+            queueTitle = savedQueueTitle,
+            isVideo = false,
+            initialSeekMs = savedPos
+        )
+        return true
+    }
 
     fun setStarToggleHandler(handler: ((ManagedFile) -> Unit)?) {
         starToggleHandler = handler
@@ -989,6 +1090,7 @@ object AudioPlaybackController {
             saveVideoResumePosition(prevFile.id, prevPos, prevState.durationMs)
         }
         val gen = playbackGeneration.incrementAndGet()
+        acquireCpuWakeLock(ctx)
         prepareJob?.cancel()
         prefetchJob?.cancel()
         releasePlayerAndEffects(bumpGeneration = false)
@@ -1085,6 +1187,7 @@ object AudioPlaybackController {
                     initialSeekMs
                 } else 0
                 player.start()
+                consecutiveErrorSkips = 0
                 _state.update {
                     it.copy(
                         isPrepared = true,
@@ -1102,6 +1205,7 @@ object AudioPlaybackController {
                 // Only preload 3 back & 5 front once playback of the selected item has actually started
                 prefetchSurroundingMedia(ctx, playlist, file.id, isVideo = isVideo)
             }.onFailure { err ->
+                releaseCpuWakeLock()
                 _state.update {
                     it.copy(
                         isPrepared = false,
@@ -1109,6 +1213,7 @@ object AudioPlaybackController {
                         errorMessage = err.message ?: "Playback could not start."
                     )
                 }
+                syncForegroundService(ctx)
             }
         }
 
@@ -1119,7 +1224,7 @@ object AudioPlaybackController {
         mp.setOnCompletionListener { player ->
             if (playbackGeneration.get() != gen || mediaPlayer !== player) return@setOnCompletionListener
             val st = _state.value
-            val list = st.playlist.filter(::isPlayableMedia)
+            val list = resolveContinuationQueue(file, st.playlist, st.isVideo)
             if (st.isVideo) {
                 clearVideoResumePosition(file.id)
                 when (st.playMode) {
@@ -1142,7 +1247,7 @@ object AudioPlaybackController {
                         }
                     }
                     PlaybackPlayMode.FOLLOW_ORDER, PlaybackPlayMode.OFF -> {
-                        val idx = list.indexOfFirst { it.id == file.id }
+                        val idx = findTrackIndexInQueue(file, list)
                         if (idx in 0 until list.lastIndex) {
                             recordShuffleHistory(file.id)
                             val nextItem = list[idx + 1]
@@ -1159,6 +1264,7 @@ object AudioPlaybackController {
                         }
                     }
                 }
+                releaseCpuWakeLock()
                 _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                 stopPositionTicker()
                 syncForegroundService(ctx)
@@ -1168,16 +1274,24 @@ object AudioPlaybackController {
             when (st.playMode) {
                 PlaybackPlayMode.LOOP_ONE -> return@setOnCompletionListener
                 PlaybackPlayMode.OFF -> {
+                    releaseCpuWakeLock()
                     _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                     stopPositionTicker()
                     syncForegroundService(ctx)
                 }
                 PlaybackPlayMode.FOLLOW_ORDER -> {
-                    val idx = list.indexOfFirst { it.id == file.id }
-                    if (idx in 0 until list.lastIndex) {
+                    val idx = findTrackIndexInQueue(file, list)
+                    val nextItem = when {
+                        idx in 0 until list.lastIndex -> list[idx + 1]
+                        idx == -1 && list.isNotEmpty() -> list.first()
+                        else -> null
+                    }
+                    if (nextItem != null) {
+                        acquireCpuWakeLock(ctx)
                         recordShuffleHistory(file.id)
-                        startTrackInternal(ctx, list[idx + 1], list, st.activeQueueTitle, isVideo = false)
+                        startTrackInternal(ctx, nextItem, list, st.activeQueueTitle, isVideo = false)
                     } else {
+                        releaseCpuWakeLock()
                         _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                         stopPositionTicker()
                         syncForegroundService(ctx)
@@ -1186,6 +1300,7 @@ object AudioPlaybackController {
                 PlaybackPlayMode.SHUFFLE -> {
                     val candidates = list.filter { it.id != file.id }
                     if (candidates.isNotEmpty()) {
+                        acquireCpuWakeLock(ctx)
                         recordShuffleHistory(file.id)
                         val pick = candidates.random()
                         startTrackInternal(ctx, pick, list, st.activeQueueTitle, isVideo = false)
@@ -1196,6 +1311,7 @@ object AudioPlaybackController {
                             _state.update { it.copy(isPlaying = true, positionMs = 0) }
                         }
                     } else {
+                        releaseCpuWakeLock()
                         _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                         stopPositionTicker()
                         syncForegroundService(ctx)
@@ -1207,6 +1323,26 @@ object AudioPlaybackController {
         mp.setOnErrorListener { player, what, extra ->
             if (playbackGeneration.get() == gen && mediaPlayer === player) {
                 stopPositionTicker()
+                val st = _state.value
+                val list = resolveContinuationQueue(file, st.playlist, st.isVideo)
+                val shouldSkip = (st.playMode == PlaybackPlayMode.FOLLOW_ORDER || st.playMode == PlaybackPlayMode.SHUFFLE) &&
+                    list.size > 1 &&
+                    consecutiveErrorSkips < 3
+                if (shouldSkip) {
+                    consecutiveErrorSkips++
+                    val idx = findTrackIndexInQueue(file, list)
+                    val fallbackNext = if (st.playMode == PlaybackPlayMode.SHUFFLE) {
+                        list.filter { it.id != file.id }.randomOrNull()
+                    } else if (idx in 0 until list.lastIndex) {
+                        list[idx + 1]
+                    } else null
+                    if (fallbackNext != null) {
+                        acquireCpuWakeLock(ctx)
+                        startTrackInternal(ctx, fallbackNext, list, st.activeQueueTitle, isVideo = st.isVideo)
+                        return@setOnErrorListener true
+                    }
+                }
+                releaseCpuWakeLock()
                 _state.update {
                     it.copy(
                         isPlaying = false,
@@ -1367,6 +1503,7 @@ object AudioPlaybackController {
                 val curPos = runCatching { player.currentPosition }.getOrDefault(st.positionMs)
                 player.pause()
                 stopPositionTicker()
+                releaseCpuWakeLock()
                 _state.update { it.copy(isPlaying = false, positionMs = curPos) }
                 if (!st.isVideo && st.currentFile != null) {
                     persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
@@ -1374,6 +1511,7 @@ object AudioPlaybackController {
                     saveVideoResumePosition(st.currentFile.id, curPos, st.durationMs)
                 }
             } else {
+                acquireCpuWakeLock(ctx)
                 val dur = st.durationMs
                 if (dur > 0 && st.positionMs >= dur - 250) {
                     player.seekTo(0)
@@ -1394,6 +1532,7 @@ object AudioPlaybackController {
             val curPos = runCatching { player.currentPosition }.getOrDefault(st.positionMs)
             runCatching { player.pause() }
             stopPositionTicker()
+            releaseCpuWakeLock()
             _state.update { it.copy(isPlaying = false, positionMs = curPos) }
             if (!st.isVideo && st.currentFile != null) {
                 persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
@@ -1855,6 +1994,7 @@ object AudioPlaybackController {
         val ctx = appContext
         val wasAudio = !_state.value.isVideo
         stopPositionTicker()
+        releaseCpuWakeLock()
         prefetchJob?.cancel()
         metaJob?.cancel()
         releasePlayerAndEffects()
@@ -2070,12 +2210,14 @@ object AudioPlaybackController {
     }
 
     private fun syncForegroundService(ctx: Context) {
-        if (_state.value.currentFile == null) return
+        val st = _state.value
+        if (st.currentFile == null) return
         val intent = Intent(ctx, AudioPlaybackService::class.java).apply {
             action = AudioPlaybackService.ACTION_SYNC
         }
         runCatching {
-            if (_state.value.isPlaying) {
+            val keepForeground = st.isPlaying || (!st.isPrepared && st.errorMessage == null)
+            if (keepForeground) {
                 ContextCompat.startForegroundService(ctx, intent)
             } else {
                 ctx.startService(intent)

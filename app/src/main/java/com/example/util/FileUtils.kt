@@ -233,4 +233,71 @@ object FileUtils {
         }
         context.startActivity(chooser)
     }
+
+    fun resolveManagedFileFromUri(
+        context: Context,
+        uri: Uri,
+        explicitMime: String?,
+        knownFiles: List<ManagedFile>
+    ): ManagedFile? {
+        val uriStr = uri.toString()
+        val existing = knownFiles.firstOrNull {
+            it.uriString == uriStr || it.mediaContentUri == uriStr || it.id == uri.path
+        }
+        if (existing != null) return existing
+
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "media_item"
+        var size = 0L
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        val sIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (nIdx >= 0) cursor.getString(nIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        if (sIdx >= 0 && !cursor.isNull(sIdx)) size = cursor.getLong(sIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+            if (size <= 0L) {
+                size = runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
+                }.getOrDefault(0L)
+            }
+        } else if (uri.scheme.equals("file", ignoreCase = true)) {
+            val f = uri.path?.let(::File)
+            if (f != null && f.exists()) {
+                name = f.name
+                size = f.length()
+            }
+        }
+
+        val mime = explicitMime?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: context.contentResolver.getType(uri)
+            ?: inferMimeType(name)
+        val ext = getExtension(name)
+        val category = classifyCategory(ext, mime, "External")
+        val id = if (uri.scheme.equals("file", true) && !uri.path.isNullOrBlank()) uri.path!! else uriStr
+        return ManagedFile(
+            id = id,
+            name = name,
+            extension = ext,
+            mimeType = mime,
+            sizeBytes = size.coerceAtLeast(1L),
+            lastModified = System.currentTimeMillis(),
+            uriString = uriStr,
+            mediaContentUri = if (uri.scheme.equals("content", true)) uriStr else "",
+            parentFolder = "External",
+            relativePath = name,
+            category = category,
+            origin = com.example.model.FileOrigin.EXTERNAL_STORAGE,
+            sourceTag = "External"
+        )
+    }
 }

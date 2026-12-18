@@ -202,7 +202,7 @@ fun FileBrowserScreen(
             uiState.selectedIds.isNotEmpty() -> onClearSelection()
             isAudioCategoryScreen && openedPlaylistId != null -> openedPlaylistId = null
             isAudioCategoryScreen && audioSectionTab == 1 -> audioSectionTab = 0
-            (isVideoCategoryScreen || isImageCategoryScreen) && selectedFolderCategory != "All" -> selectedFolderCategory = "All"
+            (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All" -> selectedFolderCategory = "All"
             browserQuery.isNotEmpty() -> browserQuery = ""
             scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty() -> {
                 currentRelDir = currentRelDir.substringBeforeLast('/', "")
@@ -215,7 +215,7 @@ fun FileBrowserScreen(
         enabled = showSortMenu ||
             uiState.selectedIds.isNotEmpty() ||
             (isAudioCategoryScreen && (openedPlaylistId != null || audioSectionTab == 1)) ||
-            ((isVideoCategoryScreen || isImageCategoryScreen) && selectedFolderCategory != "All") ||
+            ((isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All") ||
             browserQuery.isNotEmpty() ||
             (scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty())
     ) {
@@ -244,69 +244,26 @@ fun FileBrowserScreen(
         FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
     }
 
-    val mediaFolderCategories = remember(baseFiles, isVideoCategoryScreen, isImageCategoryScreen) {
-        when {
-            isVideoCategoryScreen -> {
-                val baseCats = linkedSetOf("All", "Camera", "Downloads", "Movies", "Recordings", "Short Clips")
-                val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
-                baseFiles.map { it.parentFolder.trim() }
-                    .filter { it.isNotBlank() }
-                    .groupingBy { it }
-                    .eachCount()
-                    .entries
-                    .sortedByDescending { it.value }
-                    .forEach { (folderName, _) ->
-                        if (seenLower.add(folderName.lowercase())) {
-                            baseCats.add(folderName)
-                        }
-                    }
-                baseCats.toList()
-            }
-            isImageCategoryScreen -> {
-                val baseCats = linkedSetOf("All", "Camera", "Screenshots", "Downloads", "Pictures")
-                val seenLower = baseCats.map { it.lowercase() }.toMutableSet()
-                baseFiles.map { it.parentFolder.trim() }
-                    .filter { it.isNotBlank() }
-                    .groupingBy { it }
-                    .eachCount()
-                    .entries
-                    .sortedByDescending { it.value }
-                    .forEach { (folderName, _) ->
-                        if (seenLower.add(folderName.lowercase())) {
-                            baseCats.add(folderName)
-                        }
-                    }
-                baseCats.toList()
-            }
-            else -> emptyList()
+    val mediaFolderCategories = remember(baseFiles, isVideoCategoryScreen, isImageCategoryScreen, isAudioCategoryScreen) {
+        if (isVideoCategoryScreen || isImageCategoryScreen || isAudioCategoryScreen) {
+            buildFolderChipsPermanentAllSortedByRecent(baseFiles)
+        } else {
+            emptyList()
         }
     }
 
-    val displayedFiles = remember(baseFiles, browserQuery, selectedFolderCategory, isVideoCategoryScreen, isImageCategoryScreen) {
-        val byFolderCategory = if ((!isVideoCategoryScreen && !isImageCategoryScreen) || selectedFolderCategory == "All") {
+    val showFolderFilterChips = (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
+        mediaFolderCategories.isNotEmpty()
+
+    val displayedFiles = remember(baseFiles, browserQuery, selectedFolderCategory, isVideoCategoryScreen, isImageCategoryScreen, isAudioCategoryScreen, audioSectionTab) {
+        val applyFolderFilter = (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
+            selectedFolderCategory != "All"
+        val byFolderCategory = if (!applyFolderFilter) {
             baseFiles
         } else {
-            when (selectedFolderCategory) {
-                "Camera" -> baseFiles.filter {
-                    it.relativePath.contains("DCIM", true) || it.parentFolder.contains("Camera", true)
-                }
-                "Screenshots" -> baseFiles.filter {
-                    it.relativePath.contains("Screenshot", true) || it.parentFolder.contains("Screenshot", true)
-                }
-                "Downloads" -> baseFiles.filter {
-                    it.isInDownloads || it.parentFolder.contains("Download", true)
-                }
-                "Movies" -> baseFiles.filter {
-                    it.relativePath.contains("Movies", true) || it.parentFolder.contains("Movies", true)
-                }
-                "Pictures" -> baseFiles.filter {
-                    it.relativePath.contains("Pictures", true) || it.parentFolder.equals("Pictures", ignoreCase = true)
-                }
-                "Recordings" -> baseFiles.filter {
-                    it.relativePath.contains("Screen", true) || it.relativePath.contains("Record", true)
-                }
-                "Short Clips" -> baseFiles.filter { it.sizeBytes <= 8L * 1024L * 1024L }
-                else -> baseFiles.filter { it.parentFolder.equals(selectedFolderCategory, ignoreCase = true) }
+            baseFiles.filter { file ->
+                val folderName = file.parentFolder.trim().ifBlank { "Internal" }
+                folderName.equals(selectedFolderCategory, ignoreCase = true)
             }
         }
         val q = browserQuery.trim()
@@ -613,13 +570,13 @@ fun FileBrowserScreen(
                 )
             }
 
-            // Pinned Auto-detected top folders / category filter chips for Videos and Images
-            if ((isVideoCategoryScreen || isImageCategoryScreen) && mediaFolderCategories.isNotEmpty()) {
+            // Pinned Auto-detected top folders / category filter chips for Videos, Images, and Audio (All first, rest by lastModified)
+            if (showFolderFilterChips) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(mediaFolderCategories) { cat ->
+                    items(mediaFolderCategories, key = { it }) { cat ->
                         FilterChip(
                             selected = selectedFolderCategory == cat,
                             onClick = { selectedFolderCategory = cat },
@@ -969,7 +926,7 @@ fun FileBrowserScreen(
                                 isSelected = selected,
                                 inSelectionMode = inSelectionMode,
                                 compactFourCol = (gridColumns == 4),
-                                hideFilenameShowSizeOnly = isVideoCategoryScreen,
+                                hideFilenameShowSizeOnly = isVideoCategoryScreen || isImageCategoryScreen,
                                 isActivePlayingTrack = isActiveTrack,
                                 isAudioPlaying = isAudioPlaying,
                                 onClick = {
@@ -1678,5 +1635,25 @@ private fun FastScrollEdgeBar(
             }
         }
     }
+}
+
+internal fun buildFolderChipsPermanentAllSortedByRecent(files: List<ManagedFile>): List<String> {
+    if (files.isEmpty()) return listOf("All")
+    val latestByKey = LinkedHashMap<String, Pair<String, Long>>()
+    for (file in files) {
+        val rawName = file.parentFolder.trim().ifBlank { "Internal" }
+        val key = rawName.lowercase()
+        val prev = latestByKey[key]
+        if (prev == null || file.lastModified > prev.second) {
+            latestByKey[key] = rawName to file.lastModified
+        }
+    }
+    val orderedFolders = latestByKey.values
+        .sortedWith(
+            compareByDescending<Pair<String, Long>> { it.second }
+                .thenBy { it.first.lowercase() }
+        )
+        .map { it.first }
+    return listOf("All") + orderedFolders
 }
 

@@ -51,14 +51,21 @@ class AudioPlaybackService : Service() {
     }
 
     private fun initMediaSession() {
+        val mediaBtnIntent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+            setClass(this@AudioPlaybackService, MediaButtonIntentReceiver::class.java)
+        }
+        val mediaBtnPi = PendingIntent.getBroadcast(
+            this,
+            99,
+            mediaBtnIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val session = MediaSession(this, "NantezMediaSession").apply {
             setSessionActivity(createContentPendingIntent())
+            setMediaButtonReceiver(mediaBtnPi)
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    val st = AudioPlaybackController.state.value
-                    if (st.currentFile != null && !st.isPlaying) {
-                        AudioPlaybackController.togglePlayPause()
-                    }
+                    AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
                 }
 
                 override fun onPause() {
@@ -104,7 +111,15 @@ class AudioPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_TOGGLE -> AudioPlaybackController.togglePlayPause()
+            ACTION_PLAY_OR_RESUME -> AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
+            ACTION_PAUSE -> AudioPlaybackController.pause()
+            ACTION_TOGGLE -> {
+                if (AudioPlaybackController.state.value.currentFile == null) {
+                    AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
+                } else {
+                    AudioPlaybackController.togglePlayPause()
+                }
+            }
             ACTION_NEXT -> AudioPlaybackController.playNext()
             ACTION_PREV -> AudioPlaybackController.playPrevious()
             ACTION_TOGGLE_STAR -> AudioPlaybackController.toggleCurrentStar()
@@ -124,7 +139,8 @@ class AudioPlaybackService : Service() {
 
         updateMediaSession(state)
         val notification = buildNotification(state)
-        if (state.isPlaying) {
+        val keepForeground = state.isPlaying || (!state.isPrepared && state.errorMessage == null)
+        if (keepForeground) {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             } else {
@@ -359,6 +375,8 @@ class AudioPlaybackService : Service() {
         const val CHANNEL_ID = "nantezfiles_audio"
         const val NOTIFICATION_ID = 7201
         const val ACTION_SYNC = "com.example.media.ACTION_SYNC"
+        const val ACTION_PLAY_OR_RESUME = "com.example.media.ACTION_PLAY_OR_RESUME"
+        const val ACTION_PAUSE = "com.example.media.ACTION_PAUSE"
         const val ACTION_TOGGLE = "com.example.media.ACTION_TOGGLE"
         const val ACTION_PREV = "com.example.media.ACTION_PREV"
         const val ACTION_NEXT = "com.example.media.ACTION_NEXT"

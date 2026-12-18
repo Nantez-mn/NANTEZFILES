@@ -487,6 +487,33 @@ class VioletFilesConverterTest {
         val dateSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f2, f3), state.sortForScope("AUDIO"), 42L)
         assertEquals(listOf("c.mp4", "b.mp4", "a.mp4"), dateSorted.map { it.name })
     }
+
+    @Test
+    fun `folder filter chips keep All permanently first and sort remaining folders by lastModified`() {
+        val base = com.example.model.ManagedFile(
+            id = "/tmp/1", name = "1.mp3", extension = "mp3", mimeType = "audio/mpeg",
+            sizeBytes = 1024L, lastModified = 100L, uriString = "file:///tmp/1",
+            parentFolder = "Music", relativePath = "Music/1.mp3",
+            category = FileCategory.AUDIO, origin = com.example.model.FileOrigin.EXTERNAL_STORAGE
+        )
+        val camOld = base.copy(id = "/tmp/2", parentFolder = "Camera", lastModified = 200L)
+        val dlNewest = base.copy(id = "/tmp/3", parentFolder = "Downloads", lastModified = 900L)
+        val recMid = base.copy(id = "/tmp/4", parentFolder = "Recordings", lastModified = 500L)
+        val musicNewer = base.copy(id = "/tmp/5", parentFolder = "music", lastModified = 700L)
+
+        val chips = com.example.ui.screens.buildFolderChipsPermanentAllSortedByRecent(
+            listOf(base, camOld, dlNewest, recMid, musicNewer)
+        )
+        assertEquals("All", chips.first())
+        assertEquals(listOf("All", "Downloads", "music", "Recordings", "Camera"), chips)
+        assertEquals(listOf("All"), com.example.ui.screens.buildFolderChipsPermanentAllSortedByRecent(emptyList()))
+
+        val scanningState = com.example.ui.FilesUiState(
+            isScanning = true,
+            scanProgress = 0.64f,
+            scanStatus = "Loading audio tracks…"
+        )
+        assertEquals(0.64f, scanningState.scanProgress, 0.001f)
+        assertEquals("Loading audio tracks…", scanningState.scanStatus)
+    }
 }
-
-

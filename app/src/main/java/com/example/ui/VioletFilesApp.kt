@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -144,7 +145,11 @@ private const val ROUTE_EDITOR = "editor"
 @Composable
 fun VioletFilesApp(
     viewModel: FilesViewModel,
-    openAudioPlayerSignal: Int = 0
+    openAudioPlayerSignal: Int = 0,
+    openAudioCategorySignal: Int = 0,
+    externalViewUri: Uri? = null,
+    externalViewMime: String? = null,
+    externalViewSignal: Int = 0
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val conversionState by viewModel.conversionState.collectAsStateWithLifecycle()
@@ -166,8 +171,55 @@ fun VioletFilesApp(
     var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
     var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
+    var externalOpenedFile by remember { mutableStateOf<ManagedFile?>(null) }
     var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
     var promptedRuntimeMedia by rememberSaveable { mutableStateOf(false) }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else true
+        )
+    }
+
+    fun refreshBatteryOptimizationState() {
+        isBatteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } else true
+    }
+
+    fun requestBatteryExemption(silentIfAllowed: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
+            isBatteryUnrestricted = true
+            if (!silentIfAllowed) {
+                Toast.makeText(context, "Background battery run is already Unrestricted", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(directIntent)
+        }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }.onFailure {
+                Toast.makeText(context, "Open Settings > Battery to set Unrestricted", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     // Android 11+ All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher
     val manageAllFilesLauncher = rememberLauncherForActivityResult(
@@ -211,6 +263,7 @@ fun VioletFilesApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.onResumeCheckPermission()
+                refreshBatteryOptimizationState()
                 if (promptedOnStartup && !promptedRuntimeMedia && !StoragePermissions.hasMediaAccess(context)) {
                     promptedRuntimeMedia = true
                     runtimeMediaLauncher.launch(StoragePermissions.runtimeMediaPermissions())
@@ -261,6 +314,45 @@ fun VioletFilesApp(
             if (activeAudio != null && currentRoute != ROUTE_PREVIEW) {
                 previewTargetId = activeAudio.id
                 navController.navigate(ROUTE_PREVIEW)
+            }
+        }
+    }
+
+    LaunchedEffect(openAudioCategorySignal) {
+        if (openAudioCategorySignal > 0) {
+            navController.navigate("browser/AUDIO") {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(externalViewSignal) {
+        val uri = externalViewUri
+        if (externalViewSignal > 0 && uri != null) {
+            val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                FileUtils.resolveManagedFileFromUri(context, uri, externalViewMime, uiState.files)
+            }
+            if (resolved != null) {
+                externalOpenedFile = resolved
+                if (MediaFormats.isAudio(resolved)) {
+                    val queue = uiState.files.filter { MediaFormats.isAudio(it) }
+                    val effectiveQueue = if (queue.any { it.id == resolved.id }) queue else listOf(resolved) + queue
+                    AudioPlaybackController.playAudio(context, resolved, effectiveQueue, "All Tracks")
+                }
+                previewTargetId = resolved.id
+                if (currentRoute != ROUTE_PREVIEW) {
+                    navController.navigate(ROUTE_PREVIEW)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(audioState.isPlaying) {
+        if (audioState.isPlaying && !isBatteryUnrestricted) {
+            val uiPrefs = context.getSharedPreferences("nantez_ui_prefs", Context.MODE_PRIVATE)
+            if (!uiPrefs.getBoolean("prompted_battery_opt_once", false)) {
+                uiPrefs.edit().putBoolean("prompted_battery_opt_once", true).apply()
+                requestBatteryExemption(silentIfAllowed = true)
             }
         }
     }
@@ -524,12 +616,6 @@ fun VioletFilesApp(
                             },
                             modifier = Modifier.padding(horizontal = 12.dp)
                         )
-                        val isBatteryUnrestricted = remember(context, uiState.lastScanTime) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                            } else true
-                        }
                         NavigationDrawerItem(
                             label = { Text("Allow Background Battery Run") },
                             badge = {
@@ -543,17 +629,7 @@ fun VioletFilesApp(
                             selected = false,
                             onClick = {
                                 scope.launch { drawerState.close() }
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            }
-                                        )
-                                    }.onFailure {
-                                        Toast.makeText(context, "Open Settings > Battery to set Unrestricted", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
+                                requestBatteryExemption(silentIfAllowed = false)
                             },
                             modifier = Modifier
                                 .padding(horizontal = 12.dp)
@@ -882,7 +958,7 @@ fun VioletFilesApp(
                         val allCombined = uiState.files +
                             uiState.safeFiles +
                             conversionState.latestOutputs +
-                            listOfNotNull(mediaStudioState.latestOutput, audioState.currentFile)
+                            listOfNotNull(mediaStudioState.latestOutput, audioState.currentFile, externalOpenedFile)
                         val target = allCombined.firstOrNull { it.id == previewTargetId }
                         if (target == null) {
                             LaunchedEffect(Unit) { navController.popBackStack() }
