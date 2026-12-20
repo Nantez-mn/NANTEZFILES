@@ -114,6 +114,22 @@ class UniversalConverterEngine(
         }
     }
 
+    suspend fun mergePdfFiles(
+        sources: List<ManagedFile>,
+        outputBaseName: String,
+        onProgress: (Float, String) -> Unit
+    ): Result<ConversionResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sources.size >= 2) { "Select at least 2 PDF files to merge" }
+            onProgress(0.08f, "Preparing ${sources.size} PDFs…")
+            val localFiles = sources.map { fileRepository.resolveLocalTempCopy(it) }
+            val pdfOut = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "$outputBaseName.pdf")
+            val lowRam = Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L
+            val pages = PdfEngine.mergePdfs(localFiles, pdfOut, lowRam = lowRam, onProgress = onProgress)
+            ConversionResult(listOf(pdfOut), "Merged ${sources.size} PDFs ($pages pages) into ${pdfOut.name}")
+        }
+    }
+
     suspend fun compressBatchToZip(
         sources: List<ManagedFile>,
         outputBaseName: String,

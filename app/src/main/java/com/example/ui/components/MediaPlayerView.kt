@@ -683,6 +683,10 @@ private fun VideoMediaPlayerContent(
 
     LaunchedEffect(file.id) {
         if (videoCover == null) {
+            delay(180L)
+            if (videoCover != null || (mediaState.currentFile?.id == file.id && mediaState.isFirstVideoFrameRendered)) {
+                return@LaunchedEffect
+            }
             val loaded = loadVideoCoverThumbnail(context, file, maxDimPx = 480, forFullscreen = true)
             if (loaded != null) {
                 videoCover = loaded

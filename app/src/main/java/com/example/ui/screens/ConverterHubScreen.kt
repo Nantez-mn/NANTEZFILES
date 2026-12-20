@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,20 +10,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Description
@@ -32,8 +39,10 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
@@ -45,22 +54,24 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,6 +87,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.converter.ConversionCatalog
 import com.example.converter.ConversionFormat
 import com.example.converter.ConversionOption
@@ -90,9 +103,20 @@ import kotlin.math.roundToInt
 private enum class PickerMode {
     SINGLE_FILE,
     BATCH_IMAGES,
+    BATCH_PDFS,
     BATCH_FILES,
     QUICK_TOOL_FILE
 }
+
+private enum class PickerTypeFilter(val label: String, val exts: Set<String>) {
+    ALL("All", emptySet()),
+    PDF("PDF", setOf("pdf")),
+    DOCS("Docs", setOf("docx", "doc", "txt", "md", "html", "htm", "rtf", "tex", "csv", "tsv", "xlsx", "xls", "pptx", "ppt")),
+    IMAGES("Images", setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "heic")),
+    ZIP("ZIP", setOf("zip", "gz", "gzip", "tgz"))
+}
+
+private val IMAGE_EXT_SET = setOf("png", "jpg", "jpeg", "webp", "bmp")
 
 private data class QuickConverterTool(
     val id: String,
@@ -105,9 +129,10 @@ private data class QuickConverterTool(
 )
 
 private val QUICK_CONVERTER_TOOLS = listOf(
+    QuickConverterTool("merge_pdfs", "Merge PDFs", Icons.Rounded.MergeType, 0xFFDC2626, setOf("pdf"), batchMode = PickerMode.BATCH_PDFS),
     QuickConverterTool("pdf_to_word", "PDF to Word", Icons.Rounded.Description, 0xFF2563EB, setOf("pdf"), ConversionFormat.DOCX),
     QuickConverterTool("word_to_pdf", "Word to PDF", Icons.Rounded.PictureAsPdf, 0xFFEF4444, setOf("docx", "doc"), ConversionFormat.PDF),
-    QuickConverterTool("img_to_pdf", "Images to PDF", Icons.Rounded.Collections, 0xFFEC4899, setOf("png", "jpg", "jpeg", "webp", "bmp"), batchMode = PickerMode.BATCH_IMAGES),
+    QuickConverterTool("img_to_pdf", "Images to PDF", Icons.Rounded.Collections, 0xFFEC4899, IMAGE_EXT_SET, batchMode = PickerMode.BATCH_IMAGES),
     QuickConverterTool("pdf_to_img", "PDF to PNG", Icons.Rounded.Image, 0xFF14B8A6, setOf("pdf"), ConversionFormat.PNG),
     QuickConverterTool("pdf_to_txt", "PDF to Text", Icons.Rounded.TextFields, 0xFFF59E0B, setOf("pdf"), ConversionFormat.TXT),
     QuickConverterTool("docx_to_html", "Word to HTML", Icons.Rounded.Code, 0xFF8B5CF6, setOf("docx", "md", "txt"), ConversionFormat.HTML),
@@ -129,6 +154,7 @@ fun ConverterHubScreen(
     onSelectBatch: (List<ManagedFile>) -> Unit,
     onRunConversion: (ManagedFile, ConversionFormat, PdfToDocxMode, Int) -> Unit,
     onRunBatchImagesToPdf: (List<ManagedFile>, String) -> Unit,
+    onRunMergePdfs: (List<ManagedFile>, String) -> Unit = { _, _ -> },
     onRunBatchZip: (List<ManagedFile>, String) -> Unit,
     onPreviewOutput: (ManagedFile) -> Unit,
     onOpenExternal: (ManagedFile) -> Unit,
@@ -139,8 +165,6 @@ fun ConverterHubScreen(
     val context = LocalContext.current
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
     var activeQuickTool by remember { mutableStateOf<QuickConverterTool?>(null) }
-    var pickerSearch by remember { mutableStateOf("") }
-    var batchDraftIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pdfToDocxMode by remember { mutableStateOf(PdfToDocxMode.SMART_HYBRID) }
     var imageQuality by remember { mutableFloatStateOf(90f) }
 
@@ -148,15 +172,6 @@ fun ConverterHubScreen(
     val batchFiles = conversionState.selectedBatchFiles
     val options: List<ConversionOption> = remember(selectedFile?.id) {
         selectedFile?.let { ConversionCatalog.availableTargetsFor(it.extension) } ?: emptyList()
-    }
-
-    BackHandler(enabled = pickerMode != null) {
-        if (pickerSearch.isNotEmpty()) {
-            pickerSearch = ""
-        } else {
-            pickerMode = null
-            activeQuickTool = null
-        }
     }
 
     Scaffold(
@@ -204,7 +219,6 @@ fun ConverterHubScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Clean 3-column Quick Converter icon grid (matching Media Studio vibe)
             item {
                 Text(
                     text = "QUICK CONVERTERS",
@@ -224,8 +238,6 @@ fun ConverterHubScreen(
                         ConverterQuickToolCard(
                             tool = tool,
                             onClick = {
-                                pickerSearch = ""
-                                batchDraftIds = emptySet()
                                 if (tool.batchMode != null) {
                                     activeQuickTool = null
                                     pickerMode = tool.batchMode
@@ -239,10 +251,12 @@ fun ConverterHubScreen(
                                 .testTag("converter_tool_${tool.id}")
                         )
                     }
+                    repeat(3 - rowTools.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
 
-            // 2. Conversion Progress / Error / Latest Outputs
             if (conversionState.isConverting) {
                 item {
                     Surface(
@@ -310,6 +324,11 @@ fun ConverterHubScreen(
                             conversionState.latestOutputs.forEach { outFile ->
                                 val isGif = outFile.extension.equals("gif", ignoreCase = true)
                                 Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onPreviewOutput(outFile) }
+                                        .testTag("converter_output_card"),
                                     shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow
                                 ) {
@@ -330,7 +349,7 @@ fun ConverterHubScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    FileUtils.formatFileSize(outFile.sizeBytes),
+                                                    "${FileUtils.formatFileSize(outFile.sizeBytes)} · Tap to open in app",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = MaterialTheme.colorScheme.primary
                                                 )
@@ -340,7 +359,7 @@ fun ConverterHubScreen(
                                             item {
                                                 AssistChip(
                                                     onClick = { onPreviewOutput(outFile) },
-                                                    label = { Text("Preview") },
+                                                    label = { Text("Open In App") },
                                                     leadingIcon = { Icon(Icons.Rounded.Visibility, null, modifier = Modifier.size(16.dp)) }
                                                 )
                                             }
@@ -363,7 +382,7 @@ fun ConverterHubScreen(
                                             item {
                                                 AssistChip(
                                                     onClick = { onOpenExternal(outFile) },
-                                                    label = { Text("Open") },
+                                                    label = { Text("Open With") },
                                                     leadingIcon = { Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp)) }
                                                 )
                                             }
@@ -381,7 +400,6 @@ fun ConverterHubScreen(
                 }
             }
 
-            // 3. Any-file Picker Card (custom source -> all supported target formats)
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -434,7 +452,6 @@ fun ConverterHubScreen(
                                     }
                                     OutlinedButton(onClick = {
                                         activeQuickTool = null
-                                        pickerSearch = ""
                                         pickerMode = PickerMode.SINGLE_FILE
                                     }) {
                                         Text("Change")
@@ -442,6 +459,8 @@ fun ConverterHubScreen(
                                 }
                             }
                         } else if (batchFiles.isNotEmpty()) {
+                            val allImages = batchFiles.all { it.extension.lowercase() in IMAGE_EXT_SET }
+                            val allPdfs = batchFiles.size >= 2 && batchFiles.all { it.extension.equals("pdf", ignoreCase = true) }
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
@@ -452,23 +471,38 @@ fun ConverterHubScreen(
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text("${batchFiles.size} file(s) ready", style = MaterialTheme.typography.titleSmall)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (batchFiles.all { it.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp") }) {
-                                            Button(onClick = {
-                                                onRunBatchImagesToPdf(batchFiles, "Combined_${System.currentTimeMillis() / 1000}")
-                                            }) {
-                                                Icon(Icons.Rounded.PictureAsPdf, null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Merge PDF")
+                                    Text("${batchFiles.size} file(s) selected", style = MaterialTheme.typography.titleSmall)
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (allPdfs) {
+                                            item {
+                                                Button(onClick = {
+                                                    onRunMergePdfs(batchFiles, "Merged_${System.currentTimeMillis() / 1000}")
+                                                }) {
+                                                    Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Merge ${batchFiles.size} PDFs")
+                                                }
                                             }
                                         }
-                                        Button(onClick = {
-                                            onRunBatchZip(batchFiles, "Archive_${System.currentTimeMillis() / 1000}")
-                                        }) {
-                                            Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Create ZIP")
+                                        if (allImages) {
+                                            item {
+                                                Button(onClick = {
+                                                    onRunBatchImagesToPdf(batchFiles, "Combined_${System.currentTimeMillis() / 1000}")
+                                                }) {
+                                                    Icon(Icons.Rounded.PictureAsPdf, null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Images → PDF")
+                                                }
+                                            }
+                                        }
+                                        item {
+                                            Button(onClick = {
+                                                onRunBatchZip(batchFiles, "Archive_${System.currentTimeMillis() / 1000}")
+                                            }) {
+                                                Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Create ZIP")
+                                            }
                                         }
                                     }
                                 }
@@ -478,7 +512,6 @@ fun ConverterHubScreen(
                         Button(
                             onClick = {
                                 activeQuickTool = null
-                                pickerSearch = ""
                                 pickerMode = PickerMode.SINGLE_FILE
                             },
                             modifier = Modifier
@@ -487,13 +520,12 @@ fun ConverterHubScreen(
                         ) {
                             Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Browse Any File (${filesUiState.files.size})")
+                            Text("Choose Files (${filesUiState.files.size})")
                         }
                     }
                 }
             }
 
-            // Target options when a single file is selected
             if (selectedFile != null) {
                 if (selectedFile.extension.equals("pdf", ignoreCase = true)) {
                     item {
@@ -610,7 +642,6 @@ fun ConverterHubScreen(
                 }
             }
 
-            // Recent conversion history
             if (filesUiState.conversionHistory.isNotEmpty()) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -659,112 +690,447 @@ fun ConverterHubScreen(
     }
 
     pickerMode?.let { mode ->
-        val quickTool = activeQuickTool
-        val candidates = remember(filesUiState.files, mode, quickTool?.id, pickerSearch) {
-            val base = when (mode) {
-                PickerMode.BATCH_IMAGES -> filesUiState.files.filter {
-                    it.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "bmp")
+        FullScreenConverterFilePickerDialog(
+            allFiles = filesUiState.files,
+            mode = mode,
+            quickTool = activeQuickTool,
+            onDismiss = {
+                pickerMode = null
+                activeQuickTool = null
+            },
+            onConfirmSingle = { file ->
+                onSelectSource(file)
+                val target = activeQuickTool?.targetFormat
+                if (mode == PickerMode.QUICK_TOOL_FILE && target != null) {
+                    onRunConversion(file, target, pdfToDocxMode, imageQuality.roundToInt())
                 }
-                PickerMode.QUICK_TOOL_FILE -> {
-                    val exts = quickTool?.allowedExts.orEmpty()
-                    if (exts.isEmpty()) filesUiState.files
-                    else filesUiState.files.filter { it.extension.lowercase() in exts }
-                }
-                else -> filesUiState.files
+                pickerMode = null
+                activeQuickTool = null
+            },
+            onConfirmMergePdfs = { pdfs ->
+                onSelectBatch(pdfs)
+                onRunMergePdfs(pdfs, "Merged_${System.currentTimeMillis() / 1000}")
+                pickerMode = null
+                activeQuickTool = null
+            },
+            onConfirmImagesToPdf = { imgs ->
+                onSelectBatch(imgs)
+                onRunBatchImagesToPdf(imgs, "Combined_${System.currentTimeMillis() / 1000}")
+                pickerMode = null
+                activeQuickTool = null
+            },
+            onConfirmZip = { files ->
+                onSelectBatch(files)
+                onRunBatchZip(files, "Archive_${System.currentTimeMillis() / 1000}")
+                pickerMode = null
+                activeQuickTool = null
             }
-            if (pickerSearch.isBlank()) base else {
-                val q = pickerSearch.trim().lowercase()
-                base.filter { it.name.lowercase().contains(q) || it.extension.lowercase().contains(q) }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FullScreenConverterFilePickerDialog(
+    allFiles: List<ManagedFile>,
+    mode: PickerMode,
+    quickTool: QuickConverterTool?,
+    onDismiss: () -> Unit,
+    onConfirmSingle: (ManagedFile) -> Unit,
+    onConfirmMergePdfs: (List<ManagedFile>) -> Unit,
+    onConfirmImagesToPdf: (List<ManagedFile>) -> Unit,
+    onConfirmZip: (List<ManagedFile>) -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var typeFilter by remember(mode, quickTool?.id) {
+        mutableStateOf(
+            when (mode) {
+                PickerMode.BATCH_PDFS -> PickerTypeFilter.PDF
+                PickerMode.BATCH_IMAGES -> PickerTypeFilter.IMAGES
+                PickerMode.QUICK_TOOL_FILE -> when {
+                    quickTool?.allowedExts == setOf("pdf") -> PickerTypeFilter.PDF
+                    quickTool?.allowedExts == setOf("zip", "gz", "gzip", "tgz") -> PickerTypeFilter.ZIP
+                    quickTool?.allowedExts?.all { it in IMAGE_EXT_SET } == true -> PickerTypeFilter.IMAGES
+                    else -> PickerTypeFilter.ALL
+                }
+                else -> PickerTypeFilter.ALL
+            }
+        )
+    }
+    // Preserves tap order so users can merge PDFs or images in exact selection sequence
+    val selectedOrderIds = remember(mode, quickTool?.id) { mutableStateListOf<String>() }
+
+    val baseByMode = remember(allFiles, mode, quickTool?.id) {
+        when (mode) {
+            PickerMode.BATCH_PDFS -> allFiles.filter { it.extension.equals("pdf", ignoreCase = true) }
+            PickerMode.BATCH_IMAGES -> allFiles.filter { it.extension.lowercase() in IMAGE_EXT_SET }
+            PickerMode.QUICK_TOOL_FILE -> {
+                val exts = quickTool?.allowedExts.orEmpty()
+                if (exts.isEmpty()) allFiles else allFiles.filter { it.extension.lowercase() in exts }
+            }
+            else -> allFiles
+        }
+    }
+
+    val filteredFiles = remember(baseByMode, typeFilter, searchQuery, mode) {
+        val byChip = if (mode == PickerMode.BATCH_PDFS || mode == PickerMode.BATCH_IMAGES || mode == PickerMode.QUICK_TOOL_FILE || typeFilter == PickerTypeFilter.ALL) {
+            baseByMode
+        } else {
+            baseByMode.filter { it.extension.lowercase() in typeFilter.exts }
+        }
+        if (searchQuery.isBlank()) byChip else {
+            val q = searchQuery.trim().lowercase()
+            byChip.filter {
+                it.name.lowercase().contains(q) ||
+                    it.extension.lowercase().contains(q) ||
+                    it.parentFolder.lowercase().contains(q)
+            }
+        }
+    }
+
+    val selectedFiles = remember(allFiles, selectedOrderIds.size, selectedOrderIds.toList()) {
+        val byId = allFiles.associateBy { it.id }
+        selectedOrderIds.mapNotNull { byId[it] }
+    }
+
+    val heading = when (mode) {
+        PickerMode.BATCH_PDFS -> "Select PDFs to Merge"
+        PickerMode.BATCH_IMAGES -> "Select Images for PDF"
+        PickerMode.BATCH_FILES -> "Select Files to ZIP"
+        PickerMode.QUICK_TOOL_FILE -> quickTool?.label ?: "Choose Files"
+        PickerMode.SINGLE_FILE -> "Choose Document or File"
+    }
+
+    val showTypeChips = mode == PickerMode.SINGLE_FILE || mode == PickerMode.BATCH_FILES
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BackHandler {
+            if (searchQuery.isNotEmpty()) {
+                searchQuery = ""
+            } else {
+                onDismiss()
             }
         }
 
-        ModalBottomSheet(onDismissRequest = {
-            pickerMode = null
-            activeQuickTool = null
-        }) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color(0xFF7C0BFF),
+                        titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White,
+                        actionIconContentColor = Color.White
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("picker_close_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = heading,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (selectedOrderIds.isEmpty()) {
+                                    "${filteredFiles.size} file(s) available"
+                                } else {
+                                    "${selectedOrderIds.size} selected (ordered)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                    },
+                    actions = {
+                        if (selectedOrderIds.isNotEmpty()) {
+                            TextButton(
+                                onClick = { selectedOrderIds.clear() },
+                                modifier = Modifier.testTag("picker_clear_button")
+                            ) {
+                                Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else if (filteredFiles.isNotEmpty() && mode != PickerMode.SINGLE_FILE) {
+                            TextButton(
+                                onClick = {
+                                    filteredFiles.take(50).forEach { f ->
+                                        if (f.id !in selectedOrderIds) selectedOrderIds.add(f.id)
+                                    }
+                                },
+                                modifier = Modifier.testTag("picker_select_all_button")
+                            ) {
+                                Text("All", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        if (selectedFiles.isEmpty()) {
+                            Text(
+                                text = when (mode) {
+                                    PickerMode.BATCH_PDFS -> "Tap 2 or more PDFs in the order you want them merged."
+                                    PickerMode.BATCH_IMAGES -> "Tap 1 or more images to combine into a single PDF."
+                                    PickerMode.BATCH_FILES -> "Tap files to include in the ZIP archive."
+                                    else -> "Tap 1 file to convert, or tap multiple PDFs/images to merge or ZIP."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                        } else {
+                            val allPdfs = selectedFiles.size >= 2 && selectedFiles.all { it.extension.equals("pdf", ignoreCase = true) }
+                            val allImages = selectedFiles.all { it.extension.lowercase() in IMAGE_EXT_SET }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                when {
+                                    mode == PickerMode.BATCH_PDFS || allPdfs -> {
+                                        Button(
+                                            onClick = { onConfirmMergePdfs(selectedFiles) },
+                                            enabled = selectedFiles.size >= 2,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("picker_merge_pdfs_button")
+                                        ) {
+                                            Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                if (selectedFiles.size < 2) "Pick ${2 - selectedFiles.size} more PDF"
+                                                else "Merge ${selectedFiles.size} PDFs"
+                                            )
+                                        }
+                                    }
+                                    mode == PickerMode.BATCH_IMAGES || (selectedFiles.size >= 2 && allImages) -> {
+                                        Button(
+                                            onClick = { onConfirmImagesToPdf(selectedFiles) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("picker_images_to_pdf_button")
+                                        ) {
+                                            Icon(Icons.Rounded.PictureAsPdf, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Combine ${selectedFiles.size} into PDF")
+                                        }
+                                    }
+                                    selectedFiles.size == 1 -> {
+                                        Button(
+                                            onClick = { onConfirmSingle(selectedFiles.first()) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("picker_confirm_single_button")
+                                        ) {
+                                            Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                if (mode == PickerMode.QUICK_TOOL_FILE && quickTool != null) {
+                                                    quickTool.label
+                                                } else if (mode == PickerMode.BATCH_FILES) {
+                                                    "Zip 1 file"
+                                                } else {
+                                                    "Select File"
+                                                }
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Button(
+                                            onClick = { onConfirmZip(selectedFiles) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("picker_zip_button")
+                                        ) {
+                                            Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Zip ${selectedFiles.size} files")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxSize()
+                    .padding(innerPadding)
             ) {
-                val heading = when (mode) {
-                    PickerMode.SINGLE_FILE -> "Choose a file to convert"
-                    PickerMode.BATCH_IMAGES -> "Select images for PDF"
-                    PickerMode.BATCH_FILES -> "Select files to ZIP"
-                    PickerMode.QUICK_TOOL_FILE -> "Pick file · ${quickTool?.label ?: "Convert"}"
-                }
-                Text(heading, style = MaterialTheme.typography.titleLarge)
-
                 OutlinedTextField(
-                    value = pickerSearch,
-                    onValueChange = { pickerSearch = it },
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
                     singleLine = true,
-                    placeholder = { Text("Filter by name or extension…") },
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = { Text("Search by name, extension, or folder…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("picker_search_input")
                 )
 
-                if (candidates.isEmpty()) {
-                    Text(
-                        "No matching files found in indexed device storage.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
+                if (showTypeChips) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(PickerTypeFilter.entries) { filter ->
+                            FilterChip(
+                                selected = typeFilter == filter,
+                                onClick = { typeFilter = filter },
+                                label = { Text(filter.label) }
+                            )
+                        }
+                    }
+                }
+
+                if (filteredFiles.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No matching files found.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.height(320.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(candidates, key = { it.id }) { file ->
-                            val isChecked = batchDraftIds.contains(file.id)
+                        items(filteredFiles, key = { it.id }) { file ->
+                            val orderIdx = selectedOrderIds.indexOf(file.id)
+                            val isSelected = orderIdx >= 0
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        when (mode) {
-                                            PickerMode.SINGLE_FILE -> {
-                                                onSelectSource(file)
-                                                pickerMode = null
-                                            }
-                                            PickerMode.QUICK_TOOL_FILE -> {
-                                                onSelectSource(file)
-                                                val target = quickTool?.targetFormat
-                                                if (target != null) {
-                                                    onRunConversion(file, target, pdfToDocxMode, imageQuality.roundToInt())
-                                                }
-                                                pickerMode = null
-                                                activeQuickTool = null
-                                            }
-                                            else -> {
-                                                batchDraftIds = if (isChecked) batchDraftIds - file.id else batchDraftIds + file.id
-                                            }
+                                        if (isSelected) {
+                                            selectedOrderIds.remove(file.id)
+                                        } else {
+                                            selectedOrderIds.add(file.id)
                                         }
-                                    },
+                                    }
+                                    .testTag("picker_file_item"),
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = if (isSelected) {
+                                    BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                } else {
+                                    null
+                                }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (mode == PickerMode.BATCH_IMAGES || mode == PickerMode.BATCH_FILES) {
+                                    if (isSelected && selectedOrderIds.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "${orderIdx + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                    } else {
                                         Checkbox(
-                                            checked = isChecked,
+                                            checked = isSelected,
                                             onCheckedChange = { checked ->
-                                                batchDraftIds = if (checked) batchDraftIds + file.id else batchDraftIds - file.id
+                                                if (checked && file.id !in selectedOrderIds) {
+                                                    selectedOrderIds.add(file.id)
+                                                } else if (!checked) {
+                                                    selectedOrderIds.remove(file.id)
+                                                }
                                             }
                                         )
                                     }
-                                    FileTypeBadgeIcon(file = file, size = 38.dp)
+                                    FileTypeBadgeIcon(file = file, size = 40.dp)
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(file.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                                            text = file.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -772,26 +1138,6 @@ fun ConverterHubScreen(
                         }
                     }
                 }
-
-                if (mode == PickerMode.BATCH_IMAGES || mode == PickerMode.BATCH_FILES) {
-                    Button(
-                        onClick = {
-                            val chosen = candidates.filter { batchDraftIds.contains(it.id) }
-                            onSelectBatch(chosen)
-                            if (mode == PickerMode.BATCH_IMAGES) {
-                                onRunBatchImagesToPdf(chosen, "Combined_${System.currentTimeMillis() / 1000}")
-                            } else {
-                                onRunBatchZip(chosen, "Archive_${System.currentTimeMillis() / 1000}")
-                            }
-                            pickerMode = null
-                        },
-                        enabled = batchDraftIds.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (mode == PickerMode.BATCH_IMAGES) "Merge ${batchDraftIds.size} into PDF" else "Zip ${batchDraftIds.size} file(s)")
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
             }
         }
     }

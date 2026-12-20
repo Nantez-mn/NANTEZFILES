@@ -598,4 +598,64 @@ object PdfEngine {
         }
         return sb.toString()
     }
+
+    /**
+     * Merges multiple PDF files into one combined PDF page-by-page.
+     * Renders and recycles each page individually to keep peak memory low on constrained devices.
+     */
+    fun mergePdfs(
+        pdfFiles: List<File>,
+        outputFile: File,
+        lowRam: Boolean = false,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): Int {
+        require(pdfFiles.size >= 2) { "Select at least 2 PDF files to merge" }
+        val maxRenderSide = if (lowRam) 1400 else 1850
+        val pdfDocument = PdfDocument()
+        var mergedPages = 0
+        try {
+            pdfFiles.forEachIndexed { fileIdx, srcFile ->
+                val baseProgress = fileIdx.toFloat() / pdfFiles.size.toFloat()
+                val sliceWeight = 1f / pdfFiles.size.toFloat()
+                val pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd.use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
+                        val count = renderer.pageCount
+                        for (pageIdx in 0 until count) {
+                            renderer.openPage(pageIdx).use { page ->
+                                val pageW = page.width.coerceAtLeast(1)
+                                val pageH = page.height.coerceAtLeast(1)
+                                val scale = (maxRenderSide.toFloat() / maxOf(pageW, pageH).toFloat()).coerceIn(1f, 2f)
+                                val bmpW = (pageW * scale).toInt().coerceIn(320, maxRenderSide)
+                                val bmpH = (pageH * scale).toInt().coerceIn(320, maxRenderSide)
+                                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                                try {
+                                    bmp.eraseColor(Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    mergedPages++
+                                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, mergedPages).create()
+                                    val outPage = pdfDocument.startPage(pageInfo)
+                                    val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                                    outPage.canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                                    pdfDocument.finishPage(outPage)
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            }
+                            val frac = baseProgress + sliceWeight * ((pageIdx + 1).toFloat() / count.coerceAtLeast(1))
+                            onProgress(frac.coerceIn(0.05f, 0.96f), "Merging ${srcFile.name} (${pageIdx + 1}/$count)…")
+                        }
+                    }
+                }
+            }
+            require(mergedPages > 0) { "No renderable pages found in selected PDFs" }
+            outputFile.outputStream().use { out ->
+                pdfDocument.writeTo(out)
+            }
+            onProgress(1f, "Done")
+            return mergedPages
+        } finally {
+            pdfDocument.close()
+        }
+    }
 }

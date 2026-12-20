@@ -1625,11 +1625,13 @@ object AudioPlaybackController {
         if (isVideo) {
             if (immediateArt == null) {
                 metaJob = scope.launch(Dispatchers.IO) {
+                    delay(450L)
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != file.id) return@launch
                     val cover = loadVideoCoverThumbnail(ctx, file, maxDimPx = 640, forFullscreen = true)
                     if (cover != null && _state.value.currentFile?.id == file.id) {
                         _state.update { cur ->
                             cur.copy(
-                                albumArt = cover,
+                                albumArt = cur.albumArt ?: cover,
                                 videoWidth = if (cur.videoWidth > 0) cur.videoWidth else cover.width,
                                 videoHeight = if (cur.videoHeight > 0) cur.videoHeight else cover.height
                             )

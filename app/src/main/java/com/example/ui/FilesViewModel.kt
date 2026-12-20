@@ -1262,6 +1262,37 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun runMergePdfs(sources: List<ManagedFile>, outputName: String) {
+        if (sources.size < 2) return
+        viewModelScope.launch {
+            _conversionState.value = _conversionState.value.copy(
+                isConverting = true,
+                progress = 0.08f,
+                statusMessage = "Merging ${sources.size} PDFs…",
+                latestOutputs = emptyList(),
+                lastSummary = null,
+                errorMessage = null
+            )
+            converterEngine.mergePdfFiles(sources, outputName) { p, m ->
+                _conversionState.value = _conversionState.value.copy(progress = p, statusMessage = m)
+            }.onSuccess { conv ->
+                val registered = registerAllOutputs(conv.outputFiles, "${sources.size} PDFs", "PDF", "PDF", conv.summary)
+                _conversionState.value = _conversionState.value.copy(
+                    isConverting = false,
+                    progress = 1f,
+                    latestOutputs = registered,
+                    lastSummary = conv.summary
+                )
+                _events.emit(conv.summary)
+            }.onFailure { err ->
+                _conversionState.value = _conversionState.value.copy(
+                    isConverting = false,
+                    errorMessage = err.message ?: "PDF merge failed"
+                )
+            }
+        }
+    }
+
     fun runBatchZip(sources: List<ManagedFile>, outputName: String) {
         if (sources.isEmpty()) return
         viewModelScope.launch {

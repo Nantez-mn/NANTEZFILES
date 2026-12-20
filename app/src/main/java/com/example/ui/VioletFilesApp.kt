@@ -912,6 +912,7 @@ fun VioletFilesApp(
                             onSelectBatch = viewModel::selectBatchForConverter,
                             onRunConversion = viewModel::runSingleConversion,
                             onRunBatchImagesToPdf = viewModel::runBatchImagesToPdf,
+                            onRunMergePdfs = viewModel::runMergePdfs,
                             onRunBatchZip = viewModel::runBatchZip,
                             onPreviewOutput = ::navigateToPreview,
                             onOpenExternal = ::openExternal,

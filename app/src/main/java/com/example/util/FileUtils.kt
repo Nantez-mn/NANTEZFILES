@@ -376,7 +376,16 @@ object FileUtils {
         val mime = explicitMime?.takeIf { it.isNotBlank() && it != "*/*" }
             ?: context.contentResolver.getType(uri)
             ?: inferMimeType(name)
-        val ext = getExtension(name)
+        var ext = getExtension(name)
+        if (ext.isBlank()) {
+            ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.lowercase(Locale.ROOT).orEmpty()
+            if (ext.isBlank() && mime.equals("application/pdf", ignoreCase = true)) {
+                ext = "pdf"
+            }
+            if (ext.isNotBlank() && !name.endsWith(".$ext", ignoreCase = true)) {
+                name = "$name.$ext"
+            }
+        }
         val category = classifyCategory(ext, mime, "External")
         val id = if (uri.scheme.equals("file", true) && !uri.path.isNullOrBlank()) uri.path!! else uriStr
         return ManagedFile(

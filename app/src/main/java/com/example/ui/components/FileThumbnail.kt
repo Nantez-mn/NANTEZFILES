@@ -76,6 +76,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "mov", "webm", "3gp", "avi", "m4v")
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
@@ -448,12 +449,7 @@ suspend fun loadVideoCoverThumbnail(
             }
         }
 
-        val diskPath = when {
-            !file.id.startsWith("content://") -> file.id
-            !file.uriString.startsWith("content://") -> file.uriString.removePrefix("file://")
-            else -> null
-        }
-        val diskFileObj = diskPath?.let(::File)?.takeIf { it.exists() }
+        val diskFileObj = FileUtils.resolveExistingLocalFile(file)
 
         // Fast path 2 (Android 10+): System cached video thumbnail / ThumbnailUtils
         var raw: Bitmap? = null
@@ -485,22 +481,30 @@ suspend fun loadVideoCoverThumbnail(
             try {
                 var opened = false
                 if (diskFileObj != null) {
-                    runCatching {
+                    opened = runCatching {
                         retriever.setDataSource(diskFileObj.absolutePath)
-                        opened = true
-                    }
-                }
-                if (!opened && file.uriString.startsWith("content://")) {
-                    runCatching {
-                        retriever.setDataSource(context, Uri.parse(file.uriString))
-                        opened = true
+                        true
+                    }.getOrDefault(false)
+                    if (!opened) {
+                        opened = runCatching {
+                            FileInputStream(diskFileObj).use { fis ->
+                                retriever.setDataSource(fis.fd)
+                            }
+                            true
+                        }.getOrDefault(false)
                     }
                 }
                 if (!opened && file.mediaContentUri.startsWith("content://")) {
-                    runCatching {
+                    opened = runCatching {
                         retriever.setDataSource(context, Uri.parse(file.mediaContentUri))
-                        opened = true
-                    }
+                        true
+                    }.getOrDefault(false)
+                }
+                if (!opened && file.uriString.startsWith("content://")) {
+                    opened = runCatching {
+                        retriever.setDataSource(context, Uri.parse(file.uriString))
+                        true
+                    }.getOrDefault(false)
                 }
                 if (opened) {
                     val zeroFrame: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -579,12 +583,12 @@ suspend fun loadVideoCoverThumbnail(
 }
 
 private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDescriptor? {
-    if (!file.uriString.startsWith("content://")) {
-        val javaFile = File(file.uriString.removePrefix("file://"))
-        if (javaFile.exists() && javaFile.canRead()) {
+    FileUtils.resolveExistingLocalFile(file)?.let { javaFile ->
+        if (javaFile.canRead()) {
             runCatching { return ParcelFileDescriptor.open(javaFile, ParcelFileDescriptor.MODE_READ_ONLY) }
         }
-    } else {
+    }
+    if (file.uriString.startsWith("content://")) {
         runCatching {
             context.contentResolver.openFileDescriptor(Uri.parse(file.uriString), "r")?.let { return it }
         }

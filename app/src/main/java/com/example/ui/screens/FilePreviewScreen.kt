@@ -261,7 +261,7 @@ fun FilePreviewScreen(
                     isImageFile -> PreviewContent.ImagePreview
                     isVideoFile -> PreviewContent.VideoPlayer
                     MediaFormats.isAudio(file) -> PreviewContent.AudioPlayer
-                    ext == "pdf" -> {
+                    ext == "pdf" || file.mimeType.equals("application/pdf", ignoreCase = true) -> {
                         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                         val lowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 96
                         val local = fileRepository.resolveLocalTempCopy(file)

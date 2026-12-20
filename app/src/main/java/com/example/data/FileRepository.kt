@@ -181,8 +181,12 @@ class FileRepository(
         val refreshed = mutableListOf<CachedFileEntity>()
         val stillZeroIds = mutableListOf<String>()
         for (row in zeroRows) {
+            val decodedUriPath = row.uriString
+                .takeIf { !it.startsWith("content://", ignoreCase = true) && it.isNotBlank() }
+                ?.removePrefix("file://")
+                ?.let(FileUtils::percentDecodePath)
             val reloadedSize = reloadActualSizeBytes(
-                filePath = if (!row.id.startsWith("content://")) row.id else row.uriString.removePrefix("file://").takeIf { !row.uriString.startsWith("content://") },
+                filePath = if (!row.id.startsWith("content://")) row.id else decodedUriPath,
                 contentUriStr = row.mediaContentUri.ifBlank { row.uriString.takeIf { it.startsWith("content://") }.orEmpty() }
             )
             if (reloadedSize > 0L) {
@@ -474,11 +478,8 @@ class FileRepository(
                 continue
             }
 
-            val originalPath = when {
-                !file.id.startsWith("content://") -> file.id
-                !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
-                else -> ""
-            }
+            val originalPath = FileUtils.resolveExistingLocalFile(file)?.absolutePath
+                ?: FileUtils.candidateLocalPaths(file).firstOrNull().orEmpty()
             val removed = runCatching { deletePhysicalFile(file) }.getOrDefault(false)
             if (removed) {
                 movedIds.add(file.id)
@@ -823,21 +824,11 @@ class FileRepository(
     }
 
     private fun resolveSourceDiskFile(file: ManagedFile): File? {
+        FileUtils.resolveExistingLocalFile(file)?.let { return it }
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-        val candidates = buildList {
-            if (!file.id.startsWith("content://") && file.id.isNotBlank()) {
-                add(normalizeStoragePath(file.id, primaryRoot))
-                add(file.id)
-            }
-            if (!file.uriString.startsWith("content://") && file.uriString.isNotBlank()) {
-                val clean = file.uriString.removePrefix("file://")
-                add(normalizeStoragePath(clean, primaryRoot))
-                add(clean)
-            }
-        }
-        for (path in candidates) {
-            val f = File(path)
-            if (f.exists() && f.isFile) return f
+        for (path in FileUtils.candidateLocalPaths(file)) {
+            val normalized = File(normalizeStoragePath(path, primaryRoot))
+            if (normalized.exists() && normalized.isFile) return normalized
         }
         return null
     }
@@ -1133,8 +1124,9 @@ class FileRepository(
                 sanitized
             }
 
-            val oldPath = if (!file.id.startsWith("content://")) file.id else file.uriString.removePrefix("file://")
-            val oldFile = File(oldPath)
+            val oldFile = FileUtils.resolveExistingLocalFile(file)
+                ?: FileUtils.candidateLocalPaths(file).firstOrNull()?.let(::File)
+                ?: error("Source file no longer exists on disk")
             require(oldFile.exists()) { "Source file no longer exists on disk" }
             val target = File(oldFile.parentFile, finalName)
             require(!target.exists()) { "A file named '$finalName' already exists" }
@@ -1291,20 +1283,12 @@ class FileRepository(
     }
 
     fun openInputStream(file: ManagedFile): InputStream? {
-        if (!file.id.startsWith("content://")) {
-            val direct = File(file.id)
-            if (direct.exists() && direct.isFile) {
-                runCatching { return direct.inputStream() }
-            }
+        FileUtils.resolveExistingLocalFile(file)?.let { disk ->
+            runCatching { return disk.inputStream() }
         }
         if (file.uriString.startsWith("content://")) {
             runCatching {
                 context.contentResolver.openInputStream(Uri.parse(file.uriString))?.let { return it }
-            }
-        } else if (file.uriString.isNotBlank()) {
-            val uriFile = File(file.uriString.removePrefix("file://"))
-            if (uriFile.exists() && uriFile.isFile) {
-                runCatching { return uriFile.inputStream() }
             }
         }
         if (file.mediaContentUri.startsWith("content://")) {
@@ -1316,16 +1300,9 @@ class FileRepository(
     }
 
     fun resolveLocalTempCopy(file: ManagedFile): File {
-        if (!file.id.startsWith("content://")) {
-            val direct = File(file.id)
-            if (direct.exists() && direct.isFile && runCatching { direct.inputStream().close(); true }.getOrDefault(false)) {
-                return direct
-            }
-        }
-        if (!file.uriString.startsWith("content://") && file.uriString.isNotBlank()) {
-            val direct = File(file.uriString.removePrefix("file://"))
-            if (direct.exists() && direct.isFile && runCatching { direct.inputStream().close(); true }.getOrDefault(false)) {
-                return direct
+        FileUtils.resolveExistingLocalFile(file)?.let { disk ->
+            if (runCatching { disk.inputStream().close(); true }.getOrDefault(false)) {
+                return disk
             }
         }
         val cacheDir = File(context.cacheDir, "converter_tmp").apply { mkdirs() }
