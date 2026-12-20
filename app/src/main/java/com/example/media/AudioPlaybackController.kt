@@ -211,23 +211,26 @@ object AudioPlaybackController {
         val album: String?,
         val art: Bitmap?
     )
-    private val audioMetaCache = LruCache<String, CachedAudioMeta>(48)
+    private val audioMetaCache = LruCache<String, CachedAudioMeta>(24)
 
     private data class VideoPreloadMeta(
         val width: Int,
         val height: Int,
         val durationMs: Int
     )
-    private val videoMetaCache = LruCache<String, VideoPreloadMeta>(48)
+    private val videoMetaCache = LruCache<String, VideoPreloadMeta>(24)
 
     private class PreloadedAudioEntry(
         val fileId: String,
         val player: MediaPlayer,
+        val lock: Any = Any(),
         @Volatile var isPrepared: Boolean = false,
         @Volatile var hasError: Boolean = false,
         @Volatile var isCancelled: Boolean = false
     )
     private val preloadedAudioPlayers = ConcurrentHashMap<String, PreloadedAudioEntry>()
+    @Volatile private var activePlayerLock: Any = Any()
+    @Volatile private var isLowRamMode: Boolean = false
 
     private val customSavedLevels = ShortArray(5) { 0 }
     private val shuffleHistory = ArrayDeque<String>()
@@ -263,6 +266,8 @@ object AudioPlaybackController {
             val appCtx = context.applicationContext
             appContext = appCtx
             val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val actMgr = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            isLowRamMode = actMgr?.isLowRamDevice == true || (actMgr?.memoryClass ?: 128) <= 96
             cachedMaxMusicVolume = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
             val prefs = appCtx.getSharedPreferences("nantez_playback_prefs", Context.MODE_PRIVATE)
             playbackPrefs = prefs
@@ -865,7 +870,8 @@ object AudioPlaybackController {
                     warmFileReadAhead(item, maxBytes = 128 * 1024)
                 }
             } else {
-                val topPlayerIds = targets.take(3).map { it.id }.toSet()
+                val preloadCap = if (isLowRamMode) 1 else 2
+                val topPlayerIds = targets.take(preloadCap).map { it.id }.toSet()
                 for (item in targets) {
                     if (!isActive) break
                     val freshSize = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
@@ -962,16 +968,19 @@ object AudioPlaybackController {
             true
         }
         runCatching {
-            mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .build()
-            )
-            bindAudioDataSource(ctx, mp, file)
-            applyPreferredAudioOutputRoute(mp)
-            mp.prepareAsync()
+            synchronized(entry.lock) {
+                if (entry.isCancelled) return@runCatching
+                mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .build()
+                )
+                bindAudioDataSource(ctx, mp, file)
+                applyPreferredAudioOutputRoute(mp)
+                mp.prepareAsync()
+            }
         }.onFailure {
             entry.hasError = true
             preloadedAudioPlayers.remove(file.id, entry)
@@ -982,13 +991,17 @@ object AudioPlaybackController {
     private fun releasePreloadedAudioEntry(entry: PreloadedAudioEntry) {
         entry.isCancelled = true
         playerReleaseExecutor.execute {
-            runCatching {
-                entry.player.setOnPreparedListener(null)
-                entry.player.setOnCompletionListener(null)
-                entry.player.setOnErrorListener(null)
-                if (entry.player.isPlaying) entry.player.stop()
-                entry.player.reset()
-                entry.player.release()
+            synchronized(entry.lock) {
+                runCatching {
+                    entry.player.setOnPreparedListener(null)
+                    entry.player.setOnCompletionListener(null)
+                    entry.player.setOnErrorListener(null)
+                    if (entry.isPrepared && runCatching { entry.player.isPlaying }.getOrDefault(false)) {
+                        runCatching { entry.player.stop() }
+                    }
+                    runCatching { entry.player.reset() }
+                    runCatching { entry.player.release() }
+                }
             }
         }
     }
@@ -999,6 +1012,17 @@ object AudioPlaybackController {
         snapshot.forEach(::releasePreloadedAudioEntry)
     }
 
+    fun trimMemory(aggressive: Boolean) {
+        if (aggressive) {
+            audioMetaCache.evictAll()
+            videoMetaCache.evictAll()
+            clearAllPreloadedAudioPlayers()
+        } else {
+            audioMetaCache.trimToSize(10)
+            videoMetaCache.trimToSize(10)
+        }
+    }
+
     fun attachVideoSurface(fileId: String, holder: SurfaceHolder) {
         currentSurfaceHolder = holder
         currentSurfaceFileId = fileId
@@ -1007,12 +1031,16 @@ object AudioPlaybackController {
         }
         val st = _state.value
         val player = mediaPlayer ?: return
+        val lock = activePlayerLock
         if (st.isVideo && st.currentFile?.id == fileId) {
             if (attachedSurfacePlayer === player && attachedSurfaceHolder === holder) return
-            val attached = runCatching {
-                player.setDisplay(holder)
-                true
-            }.getOrDefault(false)
+            val attached = synchronized(lock) {
+                if (mediaPlayer !== player || holder.surface?.isValid != true) false
+                else runCatching {
+                    player.setDisplay(holder)
+                    true
+                }.getOrDefault(false)
+            }
             if (attached) {
                 attachedSurfacePlayer = player
                 attachedSurfaceHolder = holder
@@ -1025,9 +1053,17 @@ object AudioPlaybackController {
             currentSurfaceHolder = null
         }
         if (attachedSurfaceHolder === holder) {
+            val player = attachedSurfacePlayer ?: mediaPlayer
+            val lock = activePlayerLock
             attachedSurfaceHolder = null
             attachedSurfacePlayer = null
-            runCatching { mediaPlayer?.setDisplay(null) }
+            if (player != null) {
+                synchronized(lock) {
+                    if (mediaPlayer === player) {
+                        runCatching { player.setDisplay(null) }
+                    }
+                }
+            }
         }
     }
 
@@ -1137,7 +1173,9 @@ object AudioPlaybackController {
         }
 
         val mp = if (usePreloaded) preloaded!!.player else MediaPlayer()
+        val mpLock = if (usePreloaded) preloaded!!.lock else Any()
         mediaPlayer = mp
+        activePlayerLock = mpLock
 
         if (isVideo) {
             mp.setOnInfoListener { player, what, _ ->
@@ -1360,17 +1398,19 @@ object AudioPlaybackController {
         } else {
             prepareJob = scope.launch(Dispatchers.IO) {
                 val boundOk = runCatching {
-                    if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@runCatching false
                     val verifiedSize = resolveFreshFileSizeBytes(ctx, file)
                     if (verifiedSize <= 0L) error("File is 0 bytes or unavailable")
-                    mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
-                    mp.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setContentType(if (isVideo) AudioAttributes.CONTENT_TYPE_MOVIE else AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .build()
-                    )
-                    bindAudioDataSource(ctx, mp, file)
+                    synchronized(mpLock) {
+                        if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@runCatching false
+                        mp.setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
+                        mp.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setContentType(if (isVideo) AudioAttributes.CONTENT_TYPE_MOVIE else AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .build()
+                        )
+                        bindAudioDataSource(ctx, mp, file)
+                    }
                     true
                 }
                 if (boundOk.isFailure) {
@@ -1407,18 +1447,21 @@ object AudioPlaybackController {
                         return@withContext
                     }
                     runCatching {
-                        if (isVideo) {
-                            val holder = currentSurfaceHolder
-                            if (holder != null && currentSurfaceFileId == file.id && holder.surface?.isValid == true &&
-                                (attachedSurfacePlayer !== mp || attachedSurfaceHolder !== holder)
-                            ) {
-                                if (runCatching { mp.setDisplay(holder); true }.getOrDefault(false)) {
-                                    attachedSurfacePlayer = mp
-                                    attachedSurfaceHolder = holder
+                        synchronized(mpLock) {
+                            if (playbackGeneration.get() != gen || mediaPlayer !== mp) return@synchronized
+                            if (isVideo) {
+                                val holder = currentSurfaceHolder
+                                if (holder != null && currentSurfaceFileId == file.id && holder.surface?.isValid == true &&
+                                    (attachedSurfacePlayer !== mp || attachedSurfaceHolder !== holder)
+                                ) {
+                                    if (runCatching { mp.setDisplay(holder); true }.getOrDefault(false)) {
+                                        attachedSurfacePlayer = mp
+                                        attachedSurfaceHolder = holder
+                                    }
                                 }
                             }
+                            mp.prepareAsync()
                         }
-                        mp.prepareAsync()
                     }.onFailure { e ->
                         if (playbackGeneration.get() == gen && mediaPlayer === mp) {
                             _state.update {
@@ -2189,22 +2232,26 @@ object AudioPlaybackController {
         stopPositionTicker()
         releaseEffectsOnly()
         val oldMp = mediaPlayer
+        val oldLock = activePlayerLock
         mediaPlayer = null
+        activePlayerLock = Any()
         attachedSurfacePlayer = null
         attachedSurfaceHolder = null
         if (oldMp != null) {
-            runCatching {
-                oldMp.setOnPreparedListener(null)
-                oldMp.setOnCompletionListener(null)
-                oldMp.setOnErrorListener(null)
-                oldMp.setOnInfoListener(null)
-                oldMp.setOnVideoSizeChangedListener(null)
-            }
-            runCatching { oldMp.setDisplay(null) }
             playerReleaseExecutor.execute {
-                runCatching { if (oldMp.isPlaying) oldMp.stop() }
-                runCatching { oldMp.reset() }
-                runCatching { oldMp.release() }
+                synchronized(oldLock) {
+                    runCatching {
+                        oldMp.setOnPreparedListener(null)
+                        oldMp.setOnCompletionListener(null)
+                        oldMp.setOnErrorListener(null)
+                        oldMp.setOnInfoListener(null)
+                        oldMp.setOnVideoSizeChangedListener(null)
+                    }
+                    runCatching { oldMp.setDisplay(null) }
+                    runCatching { if (oldMp.isPlaying) oldMp.stop() }
+                    runCatching { oldMp.reset() }
+                    runCatching { oldMp.release() }
+                }
             }
         }
     }

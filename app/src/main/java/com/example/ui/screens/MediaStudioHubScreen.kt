@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,26 +26,38 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.GifBox
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -57,13 +69,13 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,7 +85,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -82,14 +93,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.converter.AudioExportFormat
 import com.example.converter.AudioExportQuality
-import com.example.converter.MediaMetaInfo
+import com.example.converter.BlurStrength
 import com.example.converter.MediaToolsEngine
 import com.example.converter.TrimRegionMode
 import com.example.converter.VideoAspectCrop
 import com.example.converter.VideoExportFormat
 import com.example.converter.VideoExportQuality
+import com.example.converter.VideoFilterPreset
+import com.example.converter.VideoFlipRotateOption
 import com.example.model.FileCategory
 import com.example.model.ManagedFile
 import com.example.ui.FilesUiState
@@ -97,21 +111,89 @@ import com.example.ui.MediaStudioUiState
 import com.example.ui.components.FileTypeBadgeIcon
 import com.example.ui.components.MediaFormats
 import com.example.util.FileUtils
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
-enum class MediaStudioTool(val title: String, val isVideoTool: Boolean) {
-    VIDEO_TO_AUDIO("Video to Audio", true),
-    AUDIO_CUTTER("Audio Cutter", false),
-    VIDEO_CUTTER("Video Cutter (Trim & Crop)", true),
-    VIDEO_MERGER("Video Merger", true),
-    VIDEO_CONVERTER("Video Converter", true),
-    VIDEO_SPEED("Video Speed", true),
-    VIDEO_COMPRESSOR("Video Compressor", true),
-    AUDIO_MERGER("Audio Merger", false),
-    AUDIO_CONVERTER("Audio Converter", false),
-    AUDIO_SPEED("Audio Speed", false),
-    SET_RINGTONE("Set Ringtone", false)
+enum class MediaStudioTool(val title: String, val isVideoTool: Boolean, val accentHex: Long) {
+    // 18 Video Resizer Grid Tools (6 rows x 3 columns)
+    RESIZE_VIDEO("Resize Video", true, 0xFF9353FF),
+    VIDEO_COMPRESSOR("Compress Videos", true, 0xFFFF2F87),
+    CROP_VIDEO("Crop Video", true, 0xFFA6DC2B),
+    VIDEO_CUTTER("Trim & Cut Video", true, 0xFF226DF5),
+    BLUR_VIDEO("Blur Video", true, 0xFF1ECBE1),
+    VIDEO_CONVERTER("Format Converter", true, 0xFF14D990),
+    VIDEO_FILTER("Video Filter", true, 0xFFE224FF),
+    VIDEO_TO_IMAGE("Video to Image", true, 0xFFFFA533),
+    ADJUST_VIDEO("Adjust Video", true, 0xFF3A0CC9),
+    VIDEO_TO_GIF("Video to GIF", true, 0xFFFF6847),
+    FLIP_ROTATE("Flip & Rotate", true, 0xFF0A9C22),
+    REVERSE_VIDEO("Reverse Video", true, 0xFFC5DC00),
+    SPLIT_VIDEO("Split Video", true, 0xFFFF4242),
+    VIDEO_MERGER("Merge Video", true, 0xFF2B95FF),
+    VIDEO_SPEED("Speed Video", true, 0xFF18181F),
+    LOOP_VIDEO("Loop Video", true, 0xFF1CE056),
+    VIDEO_TO_AUDIO("Extract Audio", true, 0xFF7B7E87),
+    ADD_MUSIC("Add Music", true, 0xFF7C0BFF),
+
+    // Secondary compact Audio Tools
+    AUDIO_CUTTER("Audio Cutter", false, 0xFF7B4DFF),
+    AUDIO_MERGER("Audio Merger", false, 0xFF2B95FF),
+    AUDIO_CONVERTER("Audio Convert", false, 0xFF14D990),
+    AUDIO_SPEED("Audio Speed", false, 0xFF18181F),
+    SET_RINGTONE("Set Ringtone", false, 0xFFFF6847)
+}
+
+val VIDEO_STUDIO_GRID_TOOLS: List<MediaStudioTool> = listOf(
+    MediaStudioTool.RESIZE_VIDEO,
+    MediaStudioTool.VIDEO_COMPRESSOR,
+    MediaStudioTool.CROP_VIDEO,
+    MediaStudioTool.VIDEO_CUTTER,
+    MediaStudioTool.BLUR_VIDEO,
+    MediaStudioTool.VIDEO_CONVERTER,
+    MediaStudioTool.VIDEO_FILTER,
+    MediaStudioTool.VIDEO_TO_IMAGE,
+    MediaStudioTool.ADJUST_VIDEO,
+    MediaStudioTool.VIDEO_TO_GIF,
+    MediaStudioTool.FLIP_ROTATE,
+    MediaStudioTool.REVERSE_VIDEO,
+    MediaStudioTool.SPLIT_VIDEO,
+    MediaStudioTool.VIDEO_MERGER,
+    MediaStudioTool.VIDEO_SPEED,
+    MediaStudioTool.LOOP_VIDEO,
+    MediaStudioTool.VIDEO_TO_AUDIO,
+    MediaStudioTool.ADD_MUSIC
+)
+
+private val AUDIO_STUDIO_GRID_TOOLS: List<MediaStudioTool> = listOf(
+    MediaStudioTool.AUDIO_CUTTER,
+    MediaStudioTool.AUDIO_MERGER,
+    MediaStudioTool.AUDIO_CONVERTER,
+    MediaStudioTool.AUDIO_SPEED,
+    MediaStudioTool.SET_RINGTONE
+)
+
+private fun toolIcon(tool: MediaStudioTool): ImageVector = when (tool) {
+    MediaStudioTool.RESIZE_VIDEO -> Icons.Rounded.AspectRatio
+    MediaStudioTool.VIDEO_COMPRESSOR -> Icons.Rounded.Compress
+    MediaStudioTool.CROP_VIDEO -> Icons.Rounded.Crop
+    MediaStudioTool.VIDEO_CUTTER -> Icons.Rounded.ContentCut
+    MediaStudioTool.BLUR_VIDEO -> Icons.Rounded.WaterDrop
+    MediaStudioTool.VIDEO_CONVERTER -> Icons.AutoMirrored.Rounded.CompareArrows
+    MediaStudioTool.VIDEO_FILTER -> Icons.Rounded.AutoAwesome
+    MediaStudioTool.VIDEO_TO_IMAGE -> Icons.Rounded.Image
+    MediaStudioTool.ADJUST_VIDEO -> Icons.Rounded.Tune
+    MediaStudioTool.VIDEO_TO_GIF -> Icons.Rounded.GifBox
+    MediaStudioTool.FLIP_ROTATE -> Icons.Rounded.RotateRight
+    MediaStudioTool.REVERSE_VIDEO -> Icons.Rounded.FastRewind
+    MediaStudioTool.SPLIT_VIDEO -> Icons.AutoMirrored.Rounded.CallSplit
+    MediaStudioTool.VIDEO_MERGER -> Icons.Rounded.MergeType
+    MediaStudioTool.VIDEO_SPEED -> Icons.Rounded.FastForward
+    MediaStudioTool.LOOP_VIDEO -> Icons.Rounded.Loop
+    MediaStudioTool.VIDEO_TO_AUDIO -> Icons.Rounded.MusicNote
+    MediaStudioTool.ADD_MUSIC -> Icons.Rounded.LibraryMusic
+    MediaStudioTool.AUDIO_CUTTER -> Icons.Rounded.ContentCut
+    MediaStudioTool.AUDIO_MERGER -> Icons.Rounded.MergeType
+    MediaStudioTool.AUDIO_CONVERTER -> Icons.Rounded.AudioFile
+    MediaStudioTool.AUDIO_SPEED -> Icons.Rounded.Speed
+    MediaStudioTool.SET_RINGTONE -> Icons.Rounded.NotificationsActive
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,31 +207,27 @@ fun MediaStudioHubScreen(
     onOpenDocumentConverter: () -> Unit,
     onRunVideoToAudio: (ManagedFile, AudioExportFormat, AudioExportQuality) -> Unit,
     onRunAudioTrimAdvanced: (
-        ManagedFile,
-        Long,
-        Long,
-        TrimRegionMode,
-        Float,
-        Float,
-        Float,
-        AudioExportQuality,
-        AudioExportFormat
+        ManagedFile, Long, Long, TrimRegionMode, Float, Float, Float, AudioExportQuality, AudioExportFormat
     ) -> Unit,
     onRunVideoTrimAdvanced: (
-        ManagedFile,
-        Long,
-        Long,
-        TrimRegionMode,
-        Float,
-        VideoAspectCrop,
-        VideoExportQuality,
-        VideoExportFormat
+        ManagedFile, Long, Long, TrimRegionMode, Float, VideoAspectCrop, VideoExportQuality, VideoExportFormat
     ) -> Unit,
     onRunMediaTrimOrCrop: (ManagedFile, Boolean, Long, Long, Float, VideoAspectCrop) -> Unit,
     onRunMediaSpeed: (ManagedFile, Boolean, Float) -> Unit,
     onRunVideoCompress: (ManagedFile, String) -> Unit,
     onRunMediaMerge: (List<ManagedFile>, Boolean, String) -> Unit,
     onRunSetRingtone: (ManagedFile) -> Unit,
+    onRunResizeVideo: (ManagedFile, Int, Int, Float?) -> Unit = { _, _, _, _ -> },
+    onRunBlurVideo: (ManagedFile, BlurStrength) -> Unit = { _, _ -> },
+    onRunVideoFilter: (ManagedFile, VideoFilterPreset) -> Unit = { _, _ -> },
+    onRunAdjustVideo: (ManagedFile, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onRunFlipRotateVideo: (ManagedFile, VideoFlipRotateOption) -> Unit = { _, _ -> },
+    onRunReverseVideo: (ManagedFile) -> Unit = {},
+    onRunVideoToGif: (ManagedFile, Long, Long) -> Unit = { _, _, _ -> },
+    onRunVideoToImages: (ManagedFile, Int, Float) -> Unit = { _, _, _ -> },
+    onRunSplitVideo: (ManagedFile, Int) -> Unit = { _, _ -> },
+    onRunLoopVideo: (ManagedFile, Int) -> Unit = { _, _ -> },
+    onRunAddMusicToVideo: (ManagedFile, ManagedFile) -> Unit = { _, _ -> },
     onOpenUniversalConvertForFile: (ManagedFile) -> Unit,
     onPreviewOutput: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
@@ -157,12 +235,14 @@ fun MediaStudioHubScreen(
     onDismissWriteSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedBottomTab by remember { mutableIntStateOf(0) } // 0 = Tools, 1 = Output Folder
+    var selectedBottomTab by remember { mutableIntStateOf(0) }
     var activeTool by remember {
         mutableStateOf(if (initialVideoForCut != null) MediaStudioTool.VIDEO_CUTTER else null)
     }
     var pickedSingleFile by remember { mutableStateOf(initialVideoForCut) }
     var pickedMergeFiles by remember { mutableStateOf<List<ManagedFile>>(emptyList()) }
+    var pickedAudioForMusic by remember { mutableStateOf<ManagedFile?>(null) }
+    var waitingForSecondAudioPick by remember { mutableStateOf(false) }
 
     val videoFiles = remember(filesUiState.files) {
         filesUiState.files.filter { MediaFormats.isVideo(it) }
@@ -179,13 +259,17 @@ fun MediaStudioHubScreen(
         }.sortedByDescending { it.lastModified }
     }
 
+    fun resetActiveTool() {
+        pickedSingleFile = null
+        pickedMergeFiles = emptyList()
+        pickedAudioForMusic = null
+        waitingForSecondAudioPick = false
+        activeTool = null
+    }
+
     fun stepBackOrExit() {
         when {
-            activeTool != null -> {
-                pickedSingleFile = null
-                pickedMergeFiles = emptyList()
-                activeTool = null
-            }
+            activeTool != null -> resetActiveTool()
             selectedBottomTab != 0 -> selectedBottomTab = 0
             else -> onBack()
         }
@@ -195,12 +279,17 @@ fun MediaStudioHubScreen(
         stepBackOrExit()
     }
 
+    val videoRows = remember { VIDEO_STUDIO_GRID_TOOLS.chunked(3) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White,
+                    actionIconContentColor = Color.White
                 ),
                 navigationIcon = {
                     IconButton(onClick = { stepBackOrExit() }) {
@@ -208,14 +297,12 @@ fun MediaStudioHubScreen(
                     }
                 },
                 title = {
-                    Column {
-                        Text("Media & Converter Studio", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = "Video/Audio Cutters, Mergers, Compressors & Outputs",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Media Studio",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
                 },
                 actions = {
                     IconButton(
@@ -224,8 +311,8 @@ fun MediaStudioHubScreen(
                     ) {
                         Icon(
                             Icons.Rounded.SwapHoriz,
-                            contentDescription = "Document & All Formats Converter",
-                            tint = MaterialTheme.colorScheme.primary
+                            contentDescription = "Document & Archive Converter",
+                            tint = Color.White
                         )
                     }
                 }
@@ -256,10 +343,10 @@ fun MediaStudioHubScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Output Folder")
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Outputs")
                         }
                     },
-                    label = { Text("Output Folder") },
+                    label = { Text("Outputs") },
                     modifier = Modifier.testTag("studio_tab_outputs")
                 )
             }
@@ -270,10 +357,9 @@ fun MediaStudioHubScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Active Progress / Output Banner
                 if (studioState.isBusy || studioState.latestOutput != null || studioState.errorMessage != null) {
                     item {
                         StudioStatusCard(
@@ -284,277 +370,108 @@ fun MediaStudioHubScreen(
                     }
                 }
 
-                // Hero Row: Large left "Video to Audio" + stacked right "Audio Cutter" & "Video Cutter"
-                item {
+                // 6 rows x 3 columns compact Video Resizer style grid (18 tools)
+                items(videoRows, key = { row -> row.joinToString("_") { it.name } }) { rowTools ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(212.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Left Hero Tile: Video to Audio (Purple M3 gradient)
-                        Surface(
-                            modifier = Modifier
-                                .weight(1.18f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(24.dp))
-                                .clickable {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.VIDEO_TO_AUDIO
-                                }
-                                .testTag("studio_video_to_audio"),
-                            shape = RoundedCornerShape(24.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.tertiary
-                                            )
-                                        )
-                                    )
-                                    .padding(18.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = Color.White.copy(alpha = 0.22f),
-                                        modifier = Modifier.size(56.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Rounded.LibraryMusic,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(30.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "Video to Audio",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        text = "Extract MP3 / M4A",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Right Stacked Cutters: Audio Cutter & Video Cutter
-                        Column(
-                            modifier = Modifier
-                                .weight(0.92f)
-                                .fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            StudioStackedCard(
-                                title = "Audio Cutter",
-                                icon = Icons.Rounded.ContentCut,
-                                tint = MaterialTheme.colorScheme.primary,
+                        rowTools.forEach { tool ->
+                            CompactStudioToolCard(
+                                tool = tool,
+                                isHighlighted = tool == MediaStudioTool.RESIZE_VIDEO,
                                 onClick = {
                                     pickedSingleFile = null
-                                    activeTool = MediaStudioTool.AUDIO_CUTTER
+                                    pickedMergeFiles = emptyList()
+                                    pickedAudioForMusic = null
+                                    waitingForSecondAudioPick = false
+                                    activeTool = tool
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("studio_audio_cutter")
-                            )
-                            StudioStackedCard(
-                                title = "Video Cutter",
-                                subtitle = "Trim & Crop",
-                                icon = Icons.Rounded.Crop,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.VIDEO_CUTTER
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("studio_video_cutter")
+                                    .testTag("studio_tool_${tool.name.lowercase()}")
                             )
                         }
                     }
                 }
 
-                // VIDEO Section (4 tools)
+                // Compact Audio & Documents section header
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "VIDEO",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "AUDIO & CONVERTER",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+
+                // Audio + Document converter in the exact same clean 3-column compact card layout
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            StudioSmallToolTile(
-                                label = "Video\nMerger",
-                                icon = Icons.Rounded.MergeType,
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    pickedMergeFiles = emptyList()
-                                    activeTool = MediaStudioTool.VIDEO_MERGER
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_video_merger")
-                            )
-                            StudioSmallToolTile(
-                                label = "Video\nConverter",
-                                icon = Icons.Rounded.MovieCreation,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.VIDEO_CONVERTER
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_video_converter")
-                            )
-                            StudioSmallToolTile(
-                                label = "Video\nSpeed",
-                                icon = Icons.Rounded.Speed,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.VIDEO_SPEED
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_video_speed")
-                            )
-                            StudioSmallToolTile(
-                                label = "Video\nCompressor",
-                                icon = Icons.Rounded.Compress,
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.VIDEO_COMPRESSOR
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_video_compressor")
-                            )
-                        }
-                    }
-                }
-
-                // AUDIO Section (4 tools)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "AUDIO",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StudioSmallToolTile(
-                                label = "Audio\nMerger",
-                                icon = Icons.Rounded.MergeType,
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    pickedMergeFiles = emptyList()
-                                    activeTool = MediaStudioTool.AUDIO_MERGER
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_audio_merger")
-                            )
-                            StudioSmallToolTile(
-                                label = "Audio\nConverter",
-                                icon = Icons.Rounded.AudioFile,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.AUDIO_CONVERTER
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_audio_converter")
-                            )
-                            StudioSmallToolTile(
-                                label = "Audio\nSpeed",
-                                icon = Icons.Rounded.Speed,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.AUDIO_SPEED
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_audio_speed")
-                            )
-                            StudioSmallToolTile(
-                                label = "Set\nRingtone",
-                                icon = Icons.Rounded.NotificationsActive,
-                                tint = MaterialTheme.colorScheme.primary,
-                                onClick = {
-                                    pickedSingleFile = null
-                                    activeTool = MediaStudioTool.SET_RINGTONE
-                                },
-                                modifier = Modifier.weight(1f).testTag("studio_set_ringtone")
-                            )
-                        }
-                    }
-                }
-
-                // Document & Archive Converter quick card
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onOpenDocumentConverter),
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.SwapHoriz,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Documents, Images & Archive Converter", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "PDF ↔ DOCX, LaTeX → PDF, XLSX, ZIP/GZ Unzip, GIF & Stickers",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            AUDIO_STUDIO_GRID_TOOLS.take(3).forEach { tool ->
+                                CompactStudioToolCard(
+                                    tool = tool,
+                                    isHighlighted = false,
+                                    onClick = {
+                                        pickedSingleFile = null
+                                        pickedMergeFiles = emptyList()
+                                        activeTool = tool
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("studio_tool_${tool.name.lowercase()}")
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AUDIO_STUDIO_GRID_TOOLS.drop(3).forEach { tool ->
+                                CompactStudioToolCard(
+                                    tool = tool,
+                                    isHighlighted = false,
+                                    onClick = {
+                                        pickedSingleFile = null
+                                        activeTool = tool
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("studio_tool_${tool.name.lowercase()}")
+                                )
+                            }
+                            CompactActionCard(
+                                label = "Doc & Zip\nConverter",
+                                icon = Icons.Rounded.SwapHoriz,
+                                accentColor = Color(0xFF6D28D9),
+                                onClick = onOpenDocumentConverter,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("studio_tool_doc_converter")
+                            )
+                        }
                     }
                 }
+
+                item { Spacer(Modifier.height(10.dp)) }
             }
         } else {
-            // Output Folder Tab
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
                     Text(
-                        text = "Converted & Media Studio Outputs (${convertedOutputs.size})",
+                        text = "Saved Outputs (${convertedOutputs.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -563,18 +480,18 @@ fun MediaStudioHubScreen(
                     item {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Column(
-                                modifier = Modifier.padding(24.dp),
+                                modifier = Modifier.padding(22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-                                Text("No converted outputs yet", style = MaterialTheme.typography.titleMedium)
+                                Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+                                Text("No outputs yet", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Any trimmed, merged, compressed, or converted files saved to NANTEZFILES/Converted appear here automatically.",
+                                    "Edited videos, images, GIFs, audio cuts, and conversions appear here.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -587,17 +504,17 @@ fun MediaStudioHubScreen(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { onPreviewOutput(item) },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FileTypeBadgeIcon(file = item, size = 44.dp)
-                                Spacer(Modifier.width(12.dp))
+                                FileTypeBadgeIcon(file = item, size = 40.dp)
+                                Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.name,
@@ -630,113 +547,158 @@ fun MediaStudioHubScreen(
         }
     }
 
-    // Active Tool Dialog (Fullscreen Picker -> Cutter / Merge / Format & Quality Config -> Run)
+    // Active tool workflow modals
     activeTool?.let { tool ->
         val pool = if (tool.isVideoTool) videoFiles else audioFiles
         val isMerger = tool == MediaStudioTool.VIDEO_MERGER || tool == MediaStudioTool.AUDIO_MERGER
         val currentPick = pickedSingleFile
 
-        if (isMerger) {
-            if (pickedMergeFiles.size < 2) {
+        when {
+            isMerger -> {
+                if (pickedMergeFiles.size < 2) {
+                    FullscreenMediaPickerModal(
+                        title = "Select ${if (tool.isVideoTool) "Videos" else "Audio Tracks"} to Merge",
+                        candidates = pool,
+                        isVideoPool = tool.isVideoTool,
+                        multiSelect = true,
+                        onConfirmSelection = { chosen -> pickedMergeFiles = chosen },
+                        onDismiss = { resetActiveTool() }
+                    )
+                } else {
+                    MergeConfirmDialog(
+                        tool = tool,
+                        selectedFiles = pickedMergeFiles,
+                        onChangeSelection = { pickedMergeFiles = emptyList() },
+                        onMerge = { outName ->
+                            onRunMediaMerge(pickedMergeFiles, tool.isVideoTool, outName)
+                            resetActiveTool()
+                        },
+                        onDismiss = { resetActiveTool() }
+                    )
+                }
+            }
+            tool == MediaStudioTool.ADD_MUSIC && currentPick != null && waitingForSecondAudioPick -> {
                 FullscreenMediaPickerModal(
-                    title = "Select ${if (tool.isVideoTool) "Videos" else "Audio Tracks"} to Merge",
-                    candidates = pool,
-                    isVideoPool = tool.isVideoTool,
-                    multiSelect = true,
-                    onConfirmSelection = { chosen -> pickedMergeFiles = chosen },
-                    onDismiss = {
-                        activeTool = null
-                        pickedMergeFiles = emptyList()
-                    }
-                )
-            } else {
-                MergeConfirmDialog(
-                    tool = tool,
-                    selectedFiles = pickedMergeFiles,
-                    onChangeSelection = { pickedMergeFiles = emptyList() },
-                    onMerge = { outName ->
-                        onRunMediaMerge(pickedMergeFiles, tool.isVideoTool, outName)
-                        activeTool = null
-                        pickedMergeFiles = emptyList()
+                    title = "Pick Music Track",
+                    candidates = audioFiles,
+                    isVideoPool = false,
+                    multiSelect = false,
+                    onConfirmSelection = { chosen ->
+                        val audio = chosen.firstOrNull() ?: return@FullscreenMediaPickerModal
+                        onRunAddMusicToVideo(currentPick, audio)
+                        resetActiveTool()
                     },
-                    onDismiss = {
-                        activeTool = null
-                        pickedMergeFiles = emptyList()
-                    }
+                    onDismiss = { resetActiveTool() }
                 )
             }
-        } else if (currentPick == null) {
-            FullscreenMediaPickerModal(
-                title = "Choose ${if (tool.isVideoTool) "Video" else "Audio"} · ${tool.title}",
-                candidates = pool,
-                isVideoPool = tool.isVideoTool,
-                multiSelect = false,
-                onConfirmSelection = { chosen ->
-                    val picked = chosen.firstOrNull() ?: return@FullscreenMediaPickerModal
-                    if (tool == MediaStudioTool.SET_RINGTONE) {
-                        onRunSetRingtone(picked)
-                        activeTool = null
-                    } else {
-                        pickedSingleFile = picked
-                    }
-                },
-                onDismiss = { activeTool = null }
-            )
-        } else if (tool == MediaStudioTool.AUDIO_CUTTER || tool == MediaStudioTool.VIDEO_CUTTER) {
-            MediaCutterEditorModal(
-                isVideo = tool == MediaStudioTool.VIDEO_CUTTER,
-                file = currentPick,
-                mediaToolsEngine = mediaToolsEngine,
-                onExportAudio = { startMs, endMs, trimMode, speed, fadeInSec, volumeBoost, quality, format ->
-                    onRunAudioTrimAdvanced(currentPick, startMs, endMs, trimMode, speed, fadeInSec, volumeBoost, quality, format)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onExportVideo = { startMs, endMs, trimMode, speed, crop, quality, format ->
-                    onRunVideoTrimAdvanced(currentPick, startMs, endMs, trimMode, speed, crop, quality, format)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onDismiss = {
-                    pickedSingleFile = null
-                    activeTool = null
-                }
-            )
-        } else {
-            ConfigureSingleMediaDialog(
-                tool = tool,
-                file = currentPick,
-                mediaToolsEngine = mediaToolsEngine,
-                onRunVideoToAudio = { fmt, qual ->
-                    onRunVideoToAudio(currentPick, fmt, qual)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onRunAudioConvert = { fmt, qual ->
-                    onRunAudioTrimAdvanced(currentPick, 0L, Long.MAX_VALUE / 1000L, TrimRegionMode.TRIM_SIDES, 1f, 0f, 1f, qual, fmt)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onRunVideoConvert = { fmt, qual ->
-                    onRunVideoTrimAdvanced(currentPick, 0L, Long.MAX_VALUE / 1000L, TrimRegionMode.TRIM_SIDES, 1f, VideoAspectCrop.ORIGINAL, qual, fmt)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onRunSpeed = { speed ->
-                    onRunMediaSpeed(currentPick, tool.isVideoTool, speed)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onRunCompress = { preset ->
-                    onRunVideoCompress(currentPick, preset)
-                    pickedSingleFile = null
-                    activeTool = null
-                },
-                onDismiss = {
-                    pickedSingleFile = null
-                    activeTool = null
-                }
-            )
+            currentPick == null -> {
+                FullscreenMediaPickerModal(
+                    title = "Choose ${if (tool.isVideoTool) "Video" else "Audio"} · ${tool.title}",
+                    candidates = pool,
+                    isVideoPool = tool.isVideoTool,
+                    multiSelect = false,
+                    onConfirmSelection = { chosen ->
+                        val picked = chosen.firstOrNull() ?: return@FullscreenMediaPickerModal
+                        when (tool) {
+                            MediaStudioTool.SET_RINGTONE -> {
+                                onRunSetRingtone(picked)
+                                resetActiveTool()
+                            }
+                            MediaStudioTool.REVERSE_VIDEO -> {
+                                onRunReverseVideo(picked)
+                                resetActiveTool()
+                            }
+                            MediaStudioTool.ADD_MUSIC -> {
+                                pickedSingleFile = picked
+                                waitingForSecondAudioPick = true
+                            }
+                            else -> pickedSingleFile = picked
+                        }
+                    },
+                    onDismiss = { resetActiveTool() }
+                )
+            }
+            tool == MediaStudioTool.AUDIO_CUTTER ||
+                tool == MediaStudioTool.VIDEO_CUTTER ||
+                tool == MediaStudioTool.CROP_VIDEO -> {
+                MediaCutterEditorModal(
+                    isVideo = tool != MediaStudioTool.AUDIO_CUTTER,
+                    file = currentPick,
+                    mediaToolsEngine = mediaToolsEngine,
+                    onExportAudio = { startMs, endMs, trimMode, speed, fadeInSec, volumeBoost, quality, format ->
+                        onRunAudioTrimAdvanced(currentPick, startMs, endMs, trimMode, speed, fadeInSec, volumeBoost, quality, format)
+                        resetActiveTool()
+                    },
+                    onExportVideo = { startMs, endMs, trimMode, speed, crop, quality, format ->
+                        onRunVideoTrimAdvanced(currentPick, startMs, endMs, trimMode, speed, crop, quality, format)
+                        resetActiveTool()
+                    },
+                    onDismiss = { resetActiveTool() }
+                )
+            }
+            else -> {
+                ConfigureSingleMediaDialog(
+                    tool = tool,
+                    file = currentPick,
+                    onRunVideoToAudio = { fmt, qual ->
+                        onRunVideoToAudio(currentPick, fmt, qual)
+                        resetActiveTool()
+                    },
+                    onRunAudioConvert = { fmt, qual ->
+                        onRunAudioTrimAdvanced(currentPick, 0L, Long.MAX_VALUE / 1000L, TrimRegionMode.TRIM_SIDES, 1f, 0f, 1f, qual, fmt)
+                        resetActiveTool()
+                    },
+                    onRunVideoConvert = { fmt, qual ->
+                        onRunVideoTrimAdvanced(currentPick, 0L, Long.MAX_VALUE / 1000L, TrimRegionMode.TRIM_SIDES, 1f, VideoAspectCrop.ORIGINAL, qual, fmt)
+                        resetActiveTool()
+                    },
+                    onRunSpeed = { speed ->
+                        onRunMediaSpeed(currentPick, tool.isVideoTool, speed)
+                        resetActiveTool()
+                    },
+                    onRunCompress = { preset ->
+                        onRunVideoCompress(currentPick, preset)
+                        resetActiveTool()
+                    },
+                    onRunResize = { maxDim, bitrate, ratio ->
+                        onRunResizeVideo(currentPick, maxDim, bitrate, ratio)
+                        resetActiveTool()
+                    },
+                    onRunBlur = { strength ->
+                        onRunBlurVideo(currentPick, strength)
+                        resetActiveTool()
+                    },
+                    onRunFilter = { preset ->
+                        onRunVideoFilter(currentPick, preset)
+                        resetActiveTool()
+                    },
+                    onRunAdjust = { b, c, s ->
+                        onRunAdjustVideo(currentPick, b, c, s)
+                        resetActiveTool()
+                    },
+                    onRunFlipRotate = { opt ->
+                        onRunFlipRotateVideo(currentPick, opt)
+                        resetActiveTool()
+                    },
+                    onRunVideoToGif = { startMs, durMs ->
+                        onRunVideoToGif(currentPick, startMs, durMs)
+                        resetActiveTool()
+                    },
+                    onRunVideoToImages = { count, pct ->
+                        onRunVideoToImages(currentPick, count, pct)
+                        resetActiveTool()
+                    },
+                    onRunSplit = { parts ->
+                        onRunSplitVideo(currentPick, parts)
+                        resetActiveTool()
+                    },
+                    onRunLoop = { repeats ->
+                        onRunLoopVideo(currentPick, repeats)
+                        resetActiveTool()
+                    },
+                    onDismiss = { resetActiveTool() }
+                )
+            }
         }
     }
 
@@ -745,7 +707,7 @@ fun MediaStudioHubScreen(
             onDismissRequest = onDismissWriteSettings,
             title = { Text("Allow Modify System Settings") },
             text = {
-                Text("Android requires 'Modify system settings' permission to set a custom default ringtone. Open settings to grant it, then tap Set Ringtone again.")
+                Text("Android requires 'Modify system settings' permission to set a custom default ringtone.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -767,6 +729,81 @@ fun MediaStudioHubScreen(
 }
 
 @Composable
+private fun CompactStudioToolCard(
+    tool: MediaStudioTool,
+    isHighlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CompactActionCard(
+        label = tool.title,
+        icon = toolIcon(tool),
+        accentColor = Color(tool.accentHex),
+        isHighlighted = isHighlighted,
+        onClick = onClick,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun CompactActionCard(
+    label: String,
+    icon: ImageVector,
+    accentColor: Color,
+    isHighlighted: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    Surface(
+        modifier = modifier
+            .height(68.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(if (isHighlighted) 1.5.dp else 0.8.dp, borderColor),
+        tonalElevation = 1.dp,
+        shadowElevation = 1.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accentColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (accentColor == Color(0xFFA6DC2B) || accentColor == Color(0xFFC5DC00)) Color(0xFF1A1A1A) else Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun StudioStatusCard(
     studioState: MediaStudioUiState,
     onPreviewOutput: (ManagedFile) -> Unit,
@@ -774,15 +811,15 @@ private fun StudioStatusCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = if (studioState.errorMessage != null) {
             MaterialTheme.colorScheme.errorContainer
         } else {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
         }
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (studioState.isBusy) {
@@ -809,7 +846,7 @@ private fun StudioStatusCard(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onPreviewOutput(studioState.latestOutput) }) {
-                        Text("Play Output")
+                        Text("Open")
                     }
                     OutlinedButton(onClick = { onShareFile(studioState.latestOutput) }) {
                         Text("Share")
@@ -817,86 +854,6 @@ private fun StudioStatusCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StudioStackedCard(
-    title: String,
-    subtitle: String? = null,
-    icon: ImageVector,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 2.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StudioSmallToolTile(
-    label: String,
-    icon: ImageVector,
-    tint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Surface(
-            modifier = Modifier.size(64.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 2.dp
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label.replace('\n', ' '), tint = tint, modifier = Modifier.size(28.dp))
-            }
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 2
-        )
     }
 }
 
@@ -911,9 +868,9 @@ private fun MergeConfirmDialog(
     var outputName by remember { mutableStateOf(if (tool.isVideoTool) "Merged_Video" else "Merged_Audio") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${tool.title} (${selectedFiles.size} selected)") },
+        title = { Text("${tool.title} (${selectedFiles.size})") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = outputName,
                     onValueChange = { outputName = it },
@@ -921,33 +878,20 @@ private fun MergeConfirmDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                LazyColumn(
-                    modifier = Modifier.height(180.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                LazyColumn(modifier = Modifier.height(150.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(selectedFiles, key = { it.id }) { file ->
-                        Text(
-                            text = "• ${file.name}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                        Text("• ${file.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                TextButton(onClick = onChangeSelection) {
-                    Text("Change Selected Files")
-                }
+                TextButton(onClick = onChangeSelection) { Text("Change Selection") }
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onMerge(outputName) },
-                enabled = selectedFiles.size >= 2
-            ) { Text("Merge (${selectedFiles.size})") }
+            Button(onClick = { onMerge(outputName) }, enabled = selectedFiles.size >= 2) {
+                Text("Merge (${selectedFiles.size})")
+            }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
 
@@ -955,94 +899,173 @@ private fun MergeConfirmDialog(
 private fun ConfigureSingleMediaDialog(
     tool: MediaStudioTool,
     file: ManagedFile,
-    mediaToolsEngine: MediaToolsEngine,
     onRunVideoToAudio: (AudioExportFormat, AudioExportQuality) -> Unit,
     onRunAudioConvert: (AudioExportFormat, AudioExportQuality) -> Unit,
     onRunVideoConvert: (VideoExportFormat, VideoExportQuality) -> Unit,
     onRunSpeed: (Float) -> Unit,
     onRunCompress: (String) -> Unit,
+    onRunResize: (Int, Int, Float?) -> Unit,
+    onRunBlur: (BlurStrength) -> Unit,
+    onRunFilter: (VideoFilterPreset) -> Unit,
+    onRunAdjust: (Float, Float, Float) -> Unit,
+    onRunFlipRotate: (VideoFlipRotateOption) -> Unit,
+    onRunVideoToGif: (Long, Long) -> Unit,
+    onRunVideoToImages: (Int, Float) -> Unit,
+    onRunSplit: (Int) -> Unit,
+    onRunLoop: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedSpeed by remember { mutableFloatStateOf(1.25f) }
-    var selectedPreset by remember { mutableStateOf("1080p HD") }
+    var selectedPreset by remember { mutableStateOf("720p HD") }
     var audioFormat by remember { mutableStateOf(AudioExportFormat.M4A) }
     var audioQuality by remember { mutableStateOf(AudioExportQuality.KBPS_256) }
     var videoFormat by remember { mutableStateOf(VideoExportFormat.MP4) }
-    var videoQuality by remember { mutableStateOf(VideoExportQuality.FHD_1080P) }
+    var videoQuality by remember { mutableStateOf(VideoExportQuality.HD_720P) }
+    var resizeSpec by remember { mutableStateOf("720p") }
+    var blurStrength by remember { mutableStateOf(BlurStrength.MEDIUM) }
+    var filterPreset by remember { mutableStateOf(VideoFilterPreset.VIVID) }
+    var flipRotate by remember { mutableStateOf(VideoFlipRotateOption.ROTATE_90) }
+    var gifDurationSec by remember { mutableIntStateOf(5) }
+    var imageCount by remember { mutableIntStateOf(3) }
+    var imageAtPercent by remember { mutableFloatStateOf(0.25f) }
+    var splitParts by remember { mutableIntStateOf(2) }
+    var loopCount by remember { mutableIntStateOf(2) }
+    var adjustBright by remember { mutableFloatStateOf(0.08f) }
+    var adjustContrast by remember { mutableFloatStateOf(1.15f) }
+    var adjustSat by remember { mutableFloatStateOf(1.1f) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${tool.title} · ${file.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        title = {
+            Text(tool.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 when (tool) {
-                    MediaStudioTool.VIDEO_TO_AUDIO,
-                    MediaStudioTool.AUDIO_CONVERTER -> {
-                        Text("Output Audio Format", style = MaterialTheme.typography.titleSmall)
+                    MediaStudioTool.RESIZE_VIDEO -> {
+                        Text("Target Size & Aspect", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(AudioExportFormat.entries) { fmt ->
-                                FilterChip(
-                                    selected = audioFormat == fmt,
-                                    onClick = { audioFormat = fmt },
-                                    label = { Text(fmt.label) }
-                                )
+                            items(listOf("1080p", "720p", "480p", "360p", "1:1 720", "9:16 720")) { spec ->
+                                FilterChip(selected = resizeSpec == spec, onClick = { resizeSpec = spec }, label = { Text(spec) })
                             }
                         }
-                        Text("Audio Bitrate", style = MaterialTheme.typography.titleSmall)
+                    }
+                    MediaStudioTool.VIDEO_TO_AUDIO, MediaStudioTool.AUDIO_CONVERTER -> {
+                        Text("Format", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(AudioExportFormat.entries) { fmt ->
+                                FilterChip(selected = audioFormat == fmt, onClick = { audioFormat = fmt }, label = { Text(fmt.label) })
+                            }
+                        }
+                        Text("Bitrate", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(AudioExportQuality.entries) { q ->
-                                FilterChip(
-                                    selected = audioQuality == q,
-                                    onClick = { audioQuality = q },
-                                    label = { Text(q.label) }
-                                )
+                                FilterChip(selected = audioQuality == q, onClick = { audioQuality = q }, label = { Text(q.label) })
                             }
                         }
                     }
                     MediaStudioTool.VIDEO_CONVERTER -> {
-                        Text("Output Video Format", style = MaterialTheme.typography.titleSmall)
+                        Text("Format", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(VideoExportFormat.entries) { fmt ->
-                                FilterChip(
-                                    selected = videoFormat == fmt,
-                                    onClick = { videoFormat = fmt },
-                                    label = { Text(fmt.label) }
-                                )
+                                FilterChip(selected = videoFormat == fmt, onClick = { videoFormat = fmt }, label = { Text(fmt.label) })
                             }
                         }
-                        Text("Resolution & Quality", style = MaterialTheme.typography.titleSmall)
+                        Text("Quality", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(VideoExportQuality.entries) { q ->
-                                FilterChip(
-                                    selected = videoQuality == q,
-                                    onClick = { videoQuality = q },
-                                    label = { Text(q.label) }
-                                )
+                                FilterChip(selected = videoQuality == q, onClick = { videoQuality = q }, label = { Text(q.label) })
                             }
                         }
                     }
-                    MediaStudioTool.VIDEO_SPEED,
-                    MediaStudioTool.AUDIO_SPEED -> {
-                        Text("Target Playback Speed", style = MaterialTheme.typography.titleSmall)
+                    MediaStudioTool.VIDEO_SPEED, MediaStudioTool.AUDIO_SPEED -> {
+                        Text("Speed", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(listOf(0.5f, 0.75f, 1.25f, 1.5f, 2.0f)) { sp ->
-                                FilterChip(
-                                    selected = selectedSpeed == sp,
-                                    onClick = { selectedSpeed = sp },
-                                    label = { Text("${sp}x") }
-                                )
+                                FilterChip(selected = selectedSpeed == sp, onClick = { selectedSpeed = sp }, label = { Text("${sp}x") })
                             }
                         }
                     }
                     MediaStudioTool.VIDEO_COMPRESSOR -> {
-                        Text("Compression Resolution Preset", style = MaterialTheme.typography.titleSmall)
+                        Text("Preset", style = MaterialTheme.typography.titleSmall)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(listOf("4K (2160p)", "1080p HD", "720p HD", "480p Balanced", "360p Small")) { preset ->
-                                FilterChip(
-                                    selected = selectedPreset == preset,
-                                    onClick = { selectedPreset = preset },
-                                    label = { Text(preset) }
-                                )
+                            items(listOf("1080p HD", "720p HD", "480p Balanced", "360p Small")) { preset ->
+                                FilterChip(selected = selectedPreset == preset, onClick = { selectedPreset = preset }, label = { Text(preset) })
+                            }
+                        }
+                    }
+                    MediaStudioTool.BLUR_VIDEO -> {
+                        Text("Blur Intensity", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BlurStrength.entries.forEach { st ->
+                                FilterChip(selected = blurStrength == st, onClick = { blurStrength = st }, label = { Text(st.label) })
+                            }
+                        }
+                    }
+                    MediaStudioTool.VIDEO_FILTER -> {
+                        Text("Filter Preset", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(VideoFilterPreset.entries) { preset ->
+                                FilterChip(selected = filterPreset == preset, onClick = { filterPreset = preset }, label = { Text(preset.label) })
+                            }
+                        }
+                    }
+                    MediaStudioTool.ADJUST_VIDEO -> {
+                        Text("Brightness (${(adjustBright * 100).toInt()}%)", style = MaterialTheme.typography.labelLarge)
+                        Slider(value = adjustBright, onValueChange = { adjustBright = it }, valueRange = -0.35f..0.35f)
+                        Text("Contrast (${String.format(java.util.Locale.US, "%.2f", adjustContrast)}x)", style = MaterialTheme.typography.labelLarge)
+                        Slider(value = adjustContrast, onValueChange = { adjustContrast = it }, valueRange = 0.6f..1.8f)
+                        Text("Saturation (${String.format(java.util.Locale.US, "%.2f", adjustSat)}x)", style = MaterialTheme.typography.labelLarge)
+                        Slider(value = adjustSat, onValueChange = { adjustSat = it }, valueRange = 0f..2f)
+                    }
+                    MediaStudioTool.FLIP_ROTATE -> {
+                        Text("Orientation", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(VideoFlipRotateOption.entries) { opt ->
+                                FilterChip(selected = flipRotate == opt, onClick = { flipRotate = opt }, label = { Text(opt.label) })
+                            }
+                        }
+                    }
+                    MediaStudioTool.VIDEO_TO_GIF -> {
+                        Text("GIF Duration", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3, 5, 8).forEach { sec ->
+                                FilterChip(selected = gifDurationSec == sec, onClick = { gifDurationSec = sec }, label = { Text("${sec}s") })
+                            }
+                        }
+                    }
+                    MediaStudioTool.VIDEO_TO_IMAGE -> {
+                        Text("Frames to Extract", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 3, 5).forEach { n ->
+                                FilterChip(selected = imageCount == n, onClick = { imageCount = n }, label = { Text("$n") })
+                            }
+                        }
+                        if (imageCount == 1) {
+                            Text("Capture Point (${(imageAtPercent * 100).toInt()}%)", style = MaterialTheme.typography.labelLarge)
+                            Slider(value = imageAtPercent, onValueChange = { imageAtPercent = it }, valueRange = 0.05f..0.95f)
+                        }
+                    }
+                    MediaStudioTool.SPLIT_VIDEO -> {
+                        Text("Equal Parts", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2, 3, 4).forEach { p ->
+                                FilterChip(selected = splitParts == p, onClick = { splitParts = p }, label = { Text("$p parts") })
+                            }
+                        }
+                    }
+                    MediaStudioTool.LOOP_VIDEO -> {
+                        Text("Repeat Count", style = MaterialTheme.typography.titleSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2, 3, 4, 5).forEach { r ->
+                                FilterChip(selected = loopCount == r, onClick = { loopCount = r }, label = { Text("${r}x") })
                             }
                         }
                     }
@@ -1053,18 +1076,34 @@ private fun ConfigureSingleMediaDialog(
         confirmButton = {
             Button(onClick = {
                 when (tool) {
+                    MediaStudioTool.RESIZE_VIDEO -> {
+                        val (dim, br, ratio) = when (resizeSpec) {
+                            "1080p" -> Triple(1080, 4_500_000, null)
+                            "480p" -> Triple(480, 1_100_000, null)
+                            "360p" -> Triple(360, 650_000, null)
+                            "1:1 720" -> Triple(720, 2_200_000, 1f)
+                            "9:16 720" -> Triple(720, 2_200_000, 9f / 16f)
+                            else -> Triple(720, 2_400_000, null)
+                        }
+                        onRunResize(dim, br, ratio)
+                    }
                     MediaStudioTool.VIDEO_TO_AUDIO -> onRunVideoToAudio(audioFormat, audioQuality)
                     MediaStudioTool.AUDIO_CONVERTER -> onRunAudioConvert(audioFormat, audioQuality)
                     MediaStudioTool.VIDEO_CONVERTER -> onRunVideoConvert(videoFormat, videoQuality)
-                    MediaStudioTool.VIDEO_SPEED,
-                    MediaStudioTool.AUDIO_SPEED -> onRunSpeed(selectedSpeed)
+                    MediaStudioTool.VIDEO_SPEED, MediaStudioTool.AUDIO_SPEED -> onRunSpeed(selectedSpeed)
                     MediaStudioTool.VIDEO_COMPRESSOR -> onRunCompress(selectedPreset)
+                    MediaStudioTool.BLUR_VIDEO -> onRunBlur(blurStrength)
+                    MediaStudioTool.VIDEO_FILTER -> onRunFilter(filterPreset)
+                    MediaStudioTool.ADJUST_VIDEO -> onRunAdjust(adjustBright, adjustContrast, adjustSat)
+                    MediaStudioTool.FLIP_ROTATE -> onRunFlipRotate(flipRotate)
+                    MediaStudioTool.VIDEO_TO_GIF -> onRunVideoToGif(0L, gifDurationSec * 1000L)
+                    MediaStudioTool.VIDEO_TO_IMAGE -> onRunVideoToImages(imageCount, imageAtPercent)
+                    MediaStudioTool.SPLIT_VIDEO -> onRunSplit(splitParts)
+                    MediaStudioTool.LOOP_VIDEO -> onRunLoop(loopCount)
                     else -> Unit
                 }
-            }) { Text("Process") }
+            }) { Text("Run") }
         },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

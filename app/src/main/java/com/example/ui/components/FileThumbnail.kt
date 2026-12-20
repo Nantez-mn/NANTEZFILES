@@ -597,9 +597,9 @@ private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDe
     return null
 }
 
-private const val MAX_PDF_CACHE_KB = 1536
-private const val MAX_VIDEO_CACHE_KB = 3072
-private const val MAX_FULL_VIDEO_CACHE_KB = 8192
+private const val MAX_PDF_CACHE_KB = 1024
+private const val MAX_VIDEO_CACHE_KB = 2048
+private const val MAX_FULL_VIDEO_CACHE_KB = 4096
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
@@ -613,5 +613,5 @@ private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VID
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
-private val thumbSemaphore = Semaphore(4)
+private val thumbSemaphore = Semaphore(3)
 

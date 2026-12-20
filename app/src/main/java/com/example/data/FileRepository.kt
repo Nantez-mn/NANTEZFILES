@@ -456,12 +456,20 @@ class FileRepository(
             val trashTarget = File(trashDir, safeFileName)
             val copied = runCatching {
                 openInputStream(file)?.use { input ->
-                    trashTarget.outputStream().use { output -> input.copyTo(output) }
+                    trashTarget.outputStream().buffered(32 * 1024).use { output ->
+                        val buffer = ByteArray(32 * 1024)
+                        var bytesRead = input.read(buffer)
+                        while (bytesRead >= 0) {
+                            if (bytesRead > 0) output.write(buffer, 0, bytesRead)
+                            bytesRead = input.read(buffer)
+                        }
+                        output.flush()
+                    }
                     true
                 } ?: false
             }.getOrDefault(false)
 
-            if (!copied || !trashTarget.exists()) {
+            if (!copied || !trashTarget.exists() || trashTarget.length() <= 0L) {
                 runCatching { trashTarget.delete() }
                 continue
             }
@@ -471,7 +479,7 @@ class FileRepository(
                 !file.uriString.startsWith("content://") && file.uriString.isNotBlank() -> file.uriString.removePrefix("file://")
                 else -> ""
             }
-            val removed = deletePhysicalFile(file)
+            val removed = runCatching { deletePhysicalFile(file) }.getOrDefault(false)
             if (removed) {
                 movedIds.add(file.id)
                 trashEntities.add(
@@ -495,11 +503,11 @@ class FileRepository(
         }
 
         if (trashEntities.isNotEmpty()) {
-            trashDao.upsertAll(trashEntities)
+            runCatching { trashDao.upsertAll(trashEntities) }
         }
         if (movedIds.isNotEmpty()) {
-            cachedFileDao.deleteByIds(movedIds)
-            playlistDao.removeTracksForDeletedFiles(movedIds)
+            runCatching { cachedFileDao.deleteByIds(movedIds) }
+            runCatching { playlistDao.removeTracksForDeletedFiles(movedIds) }
         }
         movedIds.size
     }
@@ -1841,8 +1849,9 @@ class FileRepository(
             lastScanTimeMs: Long,
             nowMs: Long = System.currentTimeMillis()
         ): Boolean {
-            if (nonSafeCount <= 0 || !hasInitialScan || lastScanTimeMs <= 0L) return true
-            return (nowMs - lastScanTimeMs) >= AUTO_RESCAN_INTERVAL_MS
+            // Once files have been imported once and cached locally, never auto-rescan
+            // on launch/resume/timer — only explicit manual refresh rescans storage.
+            return nonSafeCount <= 0 || !hasInitialScan
         }
 
         private val PRIORITY_ROOT_FOLDERS = setOf(
@@ -1870,6 +1879,8 @@ class FileRepository(
                 clean.contains("/.thumbnails", ignoreCase = true) ||
                 clean.contains("/.trash", ignoreCase = true) ||
                 clean.contains("/.\$trash\$", ignoreCase = true) ||
+                clean.contains("/nantez_trash", ignoreCase = true) ||
+                clean.contains("/nantez_safe", ignoreCase = true) ||
                 clean.contains("/.android_secure", ignoreCase = true) ||
                 clean.contains("/lost+found", ignoreCase = true) ||
                 clean.contains("/.git/", ignoreCase = true) ||

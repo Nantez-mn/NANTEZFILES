@@ -372,7 +372,11 @@ class VioletFilesConverterTest {
         assertTrue(FileRepository.shouldAutoScanOnLaunch(0, true, now - 1000L, now))
         assertTrue(FileRepository.shouldAutoScanOnLaunch(50, false, now - 1000L, now))
         assertFalse(FileRepository.shouldAutoScanOnLaunch(50, true, now - 60_000L, now))
-        assertTrue(FileRepository.shouldAutoScanOnLaunch(50, true, now - FileRepository.AUTO_RESCAN_INTERVAL_MS, now))
+        assertFalse(FileRepository.shouldAutoScanOnLaunch(50, true, now - FileRepository.AUTO_RESCAN_INTERVAL_MS, now))
+        assertTrue(FileRepository.isIgnoredSystemPath("/data/user/0/com.app/files/nantez_trash/sample.mp4"))
+        assertTrue(FileRepository.isIgnoredSystemPath("/data/user/0/com.app/files/nantez_safe/secret.jpg"))
+        assertEquals(18, com.example.ui.screens.VIDEO_STUDIO_GRID_TOOLS.size)
+        assertEquals(18, com.example.ui.screens.VIDEO_STUDIO_GRID_TOOLS.distinct().size)
 
         assertTrue(com.example.converter.VideoExportQuality.entries.any { it.maxDimension == 2160 })
         assertTrue(com.example.converter.VideoExportQuality.entries.any { it.maxDimension == 1080 })

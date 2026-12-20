@@ -400,7 +400,14 @@ fun FilePreviewScreen(
                     }
                     val hasPrevPhoto = currentPhotoIdx > 0
                     val hasNextPhoto = currentPhotoIdx in 0 until siblingPlaylist.lastIndex
-                    val targetPhotoSize = Size.ORIGINAL
+                    val isLowRamPreview = remember(context) {
+                        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                        am?.isLowRamDevice == true || (am?.memoryClass ?: 128) <= 96
+                    }
+                    val targetPhotoSize = remember(isLowRamPreview) {
+                        val cap = if (isLowRamPreview) 1600 else 2560
+                        Size(cap, cap)
+                    }
                     var zoomScale by remember(file.id) { mutableFloatStateOf(1f) }
                     var panOffset by remember(file.id) { mutableStateOf(Offset.Zero) }
                     val photoGestureScope = rememberCoroutineScope()
@@ -411,19 +418,24 @@ fun FilePreviewScreen(
                         return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
                     }
 
-                    LaunchedEffect(file.id, currentPhotoIdx, siblingPlaylist) {
+                    LaunchedEffect(file.id, currentPhotoIdx, siblingPlaylist, isLowRamPreview) {
                         val loader = Coil.imageLoader(context)
-                        listOfNotNull(
-                            siblingPlaylist.getOrNull(currentPhotoIdx + 1),
-                            siblingPlaylist.getOrNull(currentPhotoIdx - 1)
-                        ).forEach { adj ->
+                        val neighbors = if (isLowRamPreview) {
+                            listOfNotNull(siblingPlaylist.getOrNull(currentPhotoIdx + 1))
+                        } else {
+                            listOfNotNull(
+                                siblingPlaylist.getOrNull(currentPhotoIdx + 1),
+                                siblingPlaylist.getOrNull(currentPhotoIdx - 1)
+                            )
+                        }
+                        neighbors.forEach { adj ->
                             loader.enqueue(
                                 ImageRequest.Builder(context)
                                     .data(FileUtils.bestReadableUri(adj))
                                     .size(targetPhotoSize)
-                                    .precision(Precision.EXACT)
-                                    .bitmapConfig(Bitmap.Config.ARGB_8888)
-                                    .allowRgb565(false)
+                                    .precision(Precision.INEXACT)
+                                    .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                                    .allowRgb565(isLowRamPreview)
                                     .build()
                             )
                         }
@@ -534,9 +546,9 @@ fun FilePreviewScreen(
                             model = ImageRequest.Builder(context)
                                 .data(FileUtils.bestReadableUri(file))
                                 .size(targetPhotoSize)
-                                .precision(Precision.EXACT)
-                                .bitmapConfig(Bitmap.Config.ARGB_8888)
-                                .allowRgb565(false)
+                                .precision(Precision.INEXACT)
+                                .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                                .allowRgb565(isLowRamPreview)
                                 .crossfade(false)
                                 .build(),
                             contentDescription = file.name,

@@ -116,6 +116,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val converterEngine = UniversalConverterEngine(fileRepository)
     val mediaToolsEngine = MediaToolsEngine(application, fileRepository)
+    private val videoEffectsEngine = com.example.converter.VideoEffectsEngine(fileRepository)
     private val storageWatcher = StorageWatcher(application, fileRepository)
 
     private val uiPrefs = application.getSharedPreferences("nantez_ui_prefs", android.content.Context.MODE_PRIVATE)
@@ -396,25 +397,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             if (hasAnyPerm && FileRepository.shouldAutoScanOnLaunch(nonSafeCount, hasInitial, lastScan)) {
                 lastAutoScanRealtimeMs = android.os.SystemClock.elapsedRealtime()
                 performManualScan(silent = true)
-            } else {
-                // Only clean zero-byte entries gently when not triggering a full launch scan
-                runCatching { fileRepository.purgeZeroByteCachedFiles() }
-            }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            while (true) {
-                delay(FileRepository.AUTO_RESCAN_INTERVAL_MS)
-                val hasPerm = StoragePermissions.hasAllFilesAccess(getApplication()) ||
-                    StoragePermissions.hasMediaAccess(getApplication())
-                if (hasPerm && !_isScanning.value) {
-                    val count = fileRepository.getNonSafeCount()
-                    val hasInit = prefsRepo.hasInitialScan.first() || uiPrefs.getBoolean("has_initial_scan_fast", false)
-                    val last = maxOf(prefsRepo.lastScanTime.first(), uiPrefs.getLong("last_scan_wall_ms", 0L))
-                    if (FileRepository.shouldAutoScanOnLaunch(count, hasInit, last)) {
-                        lastAutoScanRealtimeMs = android.os.SystemClock.elapsedRealtime()
-                        performManualScan(silent = true)
-                    }
-                }
             }
         }
     }
@@ -455,16 +437,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val nonSafeCount = fileRepository.getNonSafeCount()
         val hasInit = prefsRepo.hasInitialScan.first() || uiPrefs.getBoolean("has_initial_scan_fast", false)
         val lastScan = maxOf(prefsRepo.lastScanTime.first(), uiPrefs.getLong("last_scan_wall_ms", 0L))
-        val duePeriodic = (nowAll || nowMedia) &&
-            cooledDownInMemory &&
+        val needsInitialImport = (nowAll || nowMedia) &&
             FileRepository.shouldAutoScanOnLaunch(
                 nonSafeCount = nonSafeCount,
                 hasInitialScan = hasInit,
                 lastScanTimeMs = lastScan
             )
-        val upgradedAccess = (nowAll && !lastScannedWithAllFiles) || (nowMedia && !lastScannedWithMediaAccess)
 
-        if (permissionTransitionedGranted || (upgradedAccess && cooledDownInMemory) || duePeriodic) {
+        if ((permissionTransitionedGranted && needsInitialImport) || (allowAutoScan && needsInitialImport)) {
             storageWatcher.restartFileObservers()
             lastAutoScanRealtimeMs = elapsedNow
             performManualScan(
@@ -841,6 +821,98 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             val ext = if (isVideo) "MP4" else "M4A"
             val registered = fileRepository.registerConvertedFile(out, "${sources.size} files", ext, ext, "Merged ${sources.size} tracks")
             registered to "Merged output: ${out.name}"
+        }
+    }
+
+    fun runResizeVideo(source: ManagedFile, maxDimension: Int, bitrate: Int, aspectRatio: Float? = null) {
+        launchStudioTask("Resizing ${source.name} to ${maxDimension}p…") { onProgress ->
+            val out = videoEffectsEngine.resizeVideo(source, maxDimension, bitrate, aspectRatio, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Resized (${maxDimension}p)")
+            reg to "Resized video saved: ${out.name}"
+        }
+    }
+
+    fun runBlurVideo(source: ManagedFile, strength: com.example.converter.BlurStrength) {
+        launchStudioTask("Blurring ${source.name} (${strength.label})…") { onProgress ->
+            val out = videoEffectsEngine.blurVideo(source, strength, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Blur (${strength.label})")
+            reg to "Blurred video saved: ${out.name}"
+        }
+    }
+
+    fun runVideoFilter(source: ManagedFile, preset: com.example.converter.VideoFilterPreset) {
+        launchStudioTask("Applying ${preset.label} filter…") { onProgress ->
+            val out = videoEffectsEngine.applyVideoFilter(source, preset, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Filter (${preset.label})")
+            reg to "Filtered video saved: ${out.name}"
+        }
+    }
+
+    fun runAdjustVideo(source: ManagedFile, brightness: Float, contrast: Float, saturation: Float) {
+        launchStudioTask("Adjusting ${source.name}…") { onProgress ->
+            val out = videoEffectsEngine.adjustVideo(source, brightness, contrast, saturation, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Video Adjusted")
+            reg to "Adjusted video saved: ${out.name}"
+        }
+    }
+
+    fun runFlipRotateVideo(source: ManagedFile, option: com.example.converter.VideoFlipRotateOption) {
+        launchStudioTask("Applying ${option.label}…") { onProgress ->
+            val out = videoEffectsEngine.flipOrRotateVideo(source, option, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", option.label)
+            reg to "Saved ${option.label}: ${out.name}"
+        }
+    }
+
+    fun runReverseVideo(source: ManagedFile) {
+        launchStudioTask("Reversing ${source.name}…") { onProgress ->
+            val out = videoEffectsEngine.reverseVideo(source, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Reversed Video")
+            reg to "Reversed video saved: ${out.name}"
+        }
+    }
+
+    fun runVideoToGif(source: ManagedFile, startMs: Long, maxDurationMs: Long) {
+        launchStudioTask("Creating GIF from ${source.name}…") { onProgress ->
+            val out = mediaToolsEngine.convertVideoToGif(source, startMs, maxDurationMs, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "GIF", "Video to GIF")
+            reg to "GIF saved: ${out.name}"
+        }
+    }
+
+    fun runVideoToImages(source: ManagedFile, frameCount: Int, atPercent: Float = 0.25f) {
+        launchStudioTask("Extracting $frameCount image(s) from ${source.name}…") { onProgress ->
+            val outs = videoEffectsEngine.extractImages(source, frameCount, atPercent, onProgress).getOrThrow()
+            val registered = outs.map { f ->
+                fileRepository.registerConvertedFile(f, source.name, source.extension, "JPG", "Video to Image")
+            }
+            registered.last() to "Extracted ${registered.size} image(s) to Converted"
+        }
+    }
+
+    fun runSplitVideo(source: ManagedFile, parts: Int) {
+        launchStudioTask("Splitting ${source.name} into $parts parts…") { onProgress ->
+            val outs = videoEffectsEngine.splitVideo(source, parts, onProgress).getOrThrow()
+            val registered = outs.mapIndexed { idx, f ->
+                fileRepository.registerConvertedFile(f, source.name, source.extension, "MP4", "Split part ${idx + 1}/$parts")
+            }
+            registered.first() to "Split into ${registered.size} clip(s)"
+        }
+    }
+
+    fun runLoopVideo(source: ManagedFile, repeatCount: Int) {
+        launchStudioTask("Looping ${source.name} (${repeatCount}x)…") { onProgress ->
+            val out = videoEffectsEngine.loopVideo(source, repeatCount, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, source.name, source.extension, "MP4", "Looped ${repeatCount}x")
+            reg to "Looped video saved: ${out.name}"
+        }
+    }
+
+    fun runAddMusicToVideo(videoSource: ManagedFile, audioSource: ManagedFile) {
+        launchStudioTask("Adding music to ${videoSource.name}…") { onProgress ->
+            val out = videoEffectsEngine.addMusicToVideo(videoSource, audioSource, onProgress).getOrThrow()
+            val reg = fileRepository.registerConvertedFile(out, videoSource.name, videoSource.extension, "MP4", "Added Music")
+            reg to "Music added: ${out.name}"
         }
     }
 

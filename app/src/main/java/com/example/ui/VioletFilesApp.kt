@@ -874,6 +874,17 @@ fun VioletFilesApp(
                             onRunVideoCompress = viewModel::runVideoCompress,
                             onRunMediaMerge = viewModel::runMediaMerge,
                             onRunSetRingtone = viewModel::runSetRingtone,
+                            onRunResizeVideo = viewModel::runResizeVideo,
+                            onRunBlurVideo = viewModel::runBlurVideo,
+                            onRunVideoFilter = viewModel::runVideoFilter,
+                            onRunAdjustVideo = viewModel::runAdjustVideo,
+                            onRunFlipRotateVideo = viewModel::runFlipRotateVideo,
+                            onRunReverseVideo = viewModel::runReverseVideo,
+                            onRunVideoToGif = viewModel::runVideoToGif,
+                            onRunVideoToImages = viewModel::runVideoToImages,
+                            onRunSplitVideo = viewModel::runSplitVideo,
+                            onRunLoopVideo = viewModel::runLoopVideo,
+                            onRunAddMusicToVideo = viewModel::runAddMusicToVideo,
                             onOpenUniversalConvertForFile = { f -> navigateToConverter(f) },
                             onPreviewOutput = ::navigateToPreview,
                             onShareFile = ::shareFile,
@@ -1033,17 +1044,24 @@ fun VioletFilesApp(
                                 onShare = ::shareFile,
                                 onOpenExternal = ::openExternal,
                                 onDeleteAndExit = { f ->
+                                    val remaining = playlist.filter { it.id != f.id }
                                     val idx = playlist.indexOfFirst { it.id == f.id }
-                                    val nextSibling = if (idx >= 0) {
-                                        playlist.getOrNull(idx + 1) ?: playlist.getOrNull(idx - 1)
-                                    } else {
-                                        playlist.firstOrNull { it.id != f.id }
+                                    val nextSibling = when {
+                                        remaining.isEmpty() -> null
+                                        idx >= 0 -> playlist.getOrNull(idx + 1)?.takeIf { it.id != f.id }
+                                            ?: playlist.getOrNull(idx - 1)?.takeIf { it.id != f.id }
+                                            ?: remaining.firstOrNull()
+                                        else -> remaining.firstOrNull()
                                     }
-                                    previewTargetId = nextSibling?.id
-                                    viewModel.deleteFiles(listOf(f))
-                                    if (nextSibling == null) {
+                                    // Navigate away or switch sibling BEFORE triggering async delete so
+                                    // players and Coil detach cleanly from the file being removed.
+                                    if (nextSibling != null) {
+                                        previewTargetId = nextSibling.id
+                                    } else {
+                                        previewTargetId = null
                                         navController.popBackStack()
                                     }
+                                    viewModel.deleteFiles(listOf(f))
                                 },
                                 onCopyTo = { f -> pendingTransferDialog = listOf(f) to true },
                                 onMoveTo = { f -> pendingTransferDialog = listOf(f) to false }
