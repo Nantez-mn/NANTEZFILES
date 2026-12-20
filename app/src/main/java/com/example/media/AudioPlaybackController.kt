@@ -211,14 +211,14 @@ object AudioPlaybackController {
         val album: String?,
         val art: Bitmap?
     )
-    private val audioMetaCache = LruCache<String, CachedAudioMeta>(24)
+    private val audioMetaCache = LruCache<String, CachedAudioMeta>(16)
 
     private data class VideoPreloadMeta(
         val width: Int,
         val height: Int,
         val durationMs: Int
     )
-    private val videoMetaCache = LruCache<String, VideoPreloadMeta>(24)
+    private val videoMetaCache = LruCache<String, VideoPreloadMeta>(16)
 
     private class PreloadedAudioEntry(
         val fileId: String,
@@ -231,6 +231,7 @@ object AudioPlaybackController {
     private val preloadedAudioPlayers = ConcurrentHashMap<String, PreloadedAudioEntry>()
     @Volatile private var activePlayerLock: Any = Any()
     @Volatile private var isLowRamMode: Boolean = false
+    @Volatile private var isUltraLowRamMode: Boolean = false
 
     private val customSavedLevels = ShortArray(5) { 0 }
     private val shuffleHistory = ArrayDeque<String>()
@@ -267,7 +268,13 @@ object AudioPlaybackController {
             appContext = appCtx
             val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val actMgr = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-            isLowRamMode = actMgr?.isLowRamDevice == true || (actMgr?.memoryClass ?: 128) <= 96
+            val memClass = actMgr?.memoryClass ?: 128
+            isUltraLowRamMode = actMgr?.isLowRamDevice == true || memClass <= 64
+            isLowRamMode = isUltraLowRamMode || memClass <= 96
+            if (isLowRamMode) {
+                audioMetaCache.resize(if (isUltraLowRamMode) 8 else 12)
+                videoMetaCache.resize(if (isUltraLowRamMode) 8 else 12)
+            }
             cachedMaxMusicVolume = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
             val prefs = appCtx.getSharedPreferences("nantez_playback_prefs", Context.MODE_PRIVATE)
             playbackPrefs = prefs
@@ -833,7 +840,17 @@ object AudioPlaybackController {
     private fun prefetchSurroundingMedia(ctx: Context, list: List<ManagedFile>, currentId: String, isVideo: Boolean) {
         prefetchJob?.cancel()
         val idx = list.indexOfFirst { it.id == currentId }
-        val indices = computePreloadIndices(idx, list.size, PRELOAD_BACK_COUNT, PRELOAD_FRONT_COUNT)
+        val backCount = when {
+            isUltraLowRamMode -> 1
+            isLowRamMode -> 1
+            else -> PRELOAD_BACK_COUNT
+        }
+        val frontCount = when {
+            isUltraLowRamMode -> 1
+            isLowRamMode -> 2
+            else -> PRELOAD_FRONT_COUNT
+        }
+        val indices = computePreloadIndices(idx, list.size, backCount, frontCount)
         val targets = indices.mapNotNull { list.getOrNull(it) }.filter { isPlayableMedia(it) }
         val targetIdSet = targets.map { it.id }.toSet()
 
@@ -855,22 +872,34 @@ object AudioPlaybackController {
 
         prefetchJob = scope.launch(Dispatchers.IO) {
             if (isVideo) {
+                val coverDim = if (isLowRamMode) 360 else 480
+                val readAheadBytes = when {
+                    isUltraLowRamMode -> 0
+                    isLowRamMode -> 32 * 1024
+                    else -> 96 * 1024
+                }
                 for (item in targets) {
                     if (!isActive) break
                     val freshSize = if (item.sizeBytes > 0L) item.sizeBytes else resolveFreshFileSizeBytes(ctx, item)
                     if (freshSize <= 0L) continue
                     if (peekFullVideoCoverFromMemory(item) == null) {
-                        runCatching { loadVideoCoverThumbnail(ctx, item, maxDimPx = 640, forFullscreen = true) }
+                        runCatching { loadVideoCoverThumbnail(ctx, item, maxDimPx = coverDim, forFullscreen = true) }
                     }
                     if (videoMetaCache.get(item.id) == null) {
                         runCatching { extractVideoPreloadMeta(ctx, item) }.getOrNull()?.let { meta ->
                             videoMetaCache.put(item.id, meta)
                         }
                     }
-                    warmFileReadAhead(item, maxBytes = 128 * 1024)
+                    if (readAheadBytes > 0) {
+                        warmFileReadAhead(item, maxBytes = readAheadBytes)
+                    }
                 }
             } else {
-                val preloadCap = if (isLowRamMode) 1 else 2
+                val preloadCap = when {
+                    isUltraLowRamMode -> 0
+                    isLowRamMode -> 1
+                    else -> 2
+                }
                 val topPlayerIds = targets.take(preloadCap).map { it.id }.toSet()
                 for (item in targets) {
                     if (!isActive) break
@@ -880,7 +909,7 @@ object AudioPlaybackController {
                         val meta = extractAudioMetaLowRam(ctx, item)
                         audioMetaCache.put(item.id, meta)
                     }
-                    if (topPlayerIds.contains(item.id) && !preloadedAudioPlayers.containsKey(item.id)) {
+                    if (preloadCap > 0 && topPlayerIds.contains(item.id) && !preloadedAudioPlayers.containsKey(item.id)) {
                         warmAudioMediaPlayer(ctx, item)
                     }
                 }

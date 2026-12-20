@@ -520,4 +520,44 @@ class VioletFilesConverterTest {
         assertEquals(0.64f, scanningState.scanProgress, 0.001f)
         assertEquals("Loading audio tracks…", scanningState.scanStatus)
     }
+
+    @Test
+    fun `video transcode math protects 720p HD quality without upscaling and edge taps classify accurately`() {
+        val br720 = com.example.converter.VideoTranscodeMath.recommendedBitrateForPreset("720p HD", 720, 0)
+        assertTrue("Expected >= 3.5 Mbps for 720p HD, got $br720", br720 >= 3_500_000)
+
+        val br1080 = com.example.converter.VideoTranscodeMath.recommendedBitrateForPreset("1080p HD", 1080, 0)
+        assertTrue("Expected >= 7 Mbps for 1080p HD, got $br1080", br1080 >= 7_000_000)
+
+        val capped720 = com.example.converter.VideoTranscodeMath.recommendedBitrateForPreset("720p HD", 720, 3_600_000)
+        assertTrue(capped720 in 2_000_000..3_800_000)
+
+        // Never upscale smaller source (640x360 targeted at 720p stays 640x360)
+        val noUpscale = com.example.converter.VideoTranscodeMath.computeOutputDimensions(640, 360, null, 720)
+        assertEquals(640, noUpscale.width)
+        assertEquals(360, noUpscale.height)
+        assertEquals(0f, noUpscale.uCropInset, 0.001f)
+        assertEquals(0f, noUpscale.vCropInset, 0.001f)
+
+        // Downscale 1920x1080 to 720p longest side -> 720x406 (even aligned)
+        val downscale = com.example.converter.VideoTranscodeMath.computeOutputDimensions(1920, 1080, null, 720)
+        assertEquals(720, downscale.width)
+        assertEquals(0, downscale.height % 2)
+        assertTrue(downscale.height in 404..408)
+
+        // Square crop from 16:9 computes positive horizontal UV crop inset
+        val squareCrop = com.example.converter.VideoTranscodeMath.computeOutputDimensions(1280, 720, 1f, 720)
+        assertEquals(squareCrop.width, squareCrop.height)
+        assertTrue(squareCrop.uCropInset > 0.1f)
+        assertEquals(0f, squareCrop.vCropInset, 0.001f)
+
+        // Edge-tap zones
+        assertEquals(-1, com.example.ui.components.classifyVideoEdgeTap(0.05f))
+        assertEquals(-1, com.example.ui.components.classifyVideoEdgeTap(0.17f))
+        assertEquals(0, com.example.ui.components.classifyVideoEdgeTap(0.30f))
+        assertEquals(0, com.example.ui.components.classifyVideoEdgeTap(0.50f))
+        assertEquals(0, com.example.ui.components.classifyVideoEdgeTap(0.75f))
+        assertEquals(1, com.example.ui.components.classifyVideoEdgeTap(0.83f))
+        assertEquals(1, com.example.ui.components.classifyVideoEdgeTap(0.98f))
+    }
 }

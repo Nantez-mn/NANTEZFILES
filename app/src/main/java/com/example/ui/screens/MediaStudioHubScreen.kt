@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
@@ -110,6 +112,9 @@ import com.example.ui.FilesUiState
 import com.example.ui.MediaStudioUiState
 import com.example.ui.components.FileTypeBadgeIcon
 import com.example.ui.components.MediaFormats
+import com.example.ui.components.StudioAudioPreviewPane
+import com.example.ui.components.StudioMergePreviewStrip
+import com.example.ui.components.StudioVideoPreviewPane
 import com.example.util.FileUtils
 
 enum class MediaStudioTool(val title: String, val isVideoTool: Boolean, val accentHex: Long) {
@@ -585,10 +590,44 @@ fun MediaStudioHubScreen(
                     multiSelect = false,
                     onConfirmSelection = { chosen ->
                         val audio = chosen.firstOrNull() ?: return@FullscreenMediaPickerModal
-                        onRunAddMusicToVideo(currentPick, audio)
-                        resetActiveTool()
+                        pickedAudioForMusic = audio
+                        waitingForSecondAudioPick = false
                     },
                     onDismiss = { resetActiveTool() }
+                )
+            }
+            tool == MediaStudioTool.ADD_MUSIC && currentPick != null && pickedAudioForMusic != null -> {
+                val chosenAudio = pickedAudioForMusic!!
+                AlertDialog(
+                    onDismissRequest = { resetActiveTool() },
+                    title = { Text("Add Music Preview") },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            StudioVideoPreviewPane(
+                                file = currentPick,
+                                badgeText = "Video · ${FileUtils.formatFileSize(currentPick.sizeBytes)}"
+                            )
+                            StudioAudioPreviewPane(
+                                file = chosenAudio,
+                                badgeText = "Music Track"
+                            )
+                            TextButton(onClick = { waitingForSecondAudioPick = true }) {
+                                Text("Change Music Track")
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(onClick = {
+                            onRunAddMusicToVideo(currentPick, chosenAudio)
+                            resetActiveTool()
+                        }) { Text("Apply Music") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { resetActiveTool() }) { Text("Cancel") }
+                    }
                 )
             }
             currentPick == null -> {
@@ -602,10 +641,6 @@ fun MediaStudioHubScreen(
                         when (tool) {
                             MediaStudioTool.SET_RINGTONE -> {
                                 onRunSetRingtone(picked)
-                                resetActiveTool()
-                            }
-                            MediaStudioTool.REVERSE_VIDEO -> {
-                                onRunReverseVideo(picked)
                                 resetActiveTool()
                             }
                             MediaStudioTool.ADD_MUSIC -> {
@@ -694,6 +729,10 @@ fun MediaStudioHubScreen(
                     },
                     onRunLoop = { repeats ->
                         onRunLoopVideo(currentPick, repeats)
+                        resetActiveTool()
+                    },
+                    onRunReverse = {
+                        onRunReverseVideo(currentPick)
                         resetActiveTool()
                     },
                     onDismiss = { resetActiveTool() }
@@ -870,7 +909,14 @@ private fun MergeConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text("${tool.title} (${selectedFiles.size})") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StudioMergePreviewStrip(
+                    files = selectedFiles,
+                    isVideo = tool.isVideoTool
+                )
                 OutlinedTextField(
                     value = outputName,
                     onValueChange = { outputName = it },
@@ -878,11 +924,6 @@ private fun MergeConfirmDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                LazyColumn(modifier = Modifier.height(150.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(selectedFiles, key = { it.id }) { file ->
-                        Text("• ${file.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
                 TextButton(onClick = onChangeSelection) { Text("Change Selection") }
             }
         },
@@ -913,6 +954,7 @@ private fun ConfigureSingleMediaDialog(
     onRunVideoToImages: (Int, Float) -> Unit,
     onRunSplit: (Int) -> Unit,
     onRunLoop: (Int) -> Unit,
+    onRunReverse: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedSpeed by remember { mutableFloatStateOf(1.25f) }
@@ -934,15 +976,73 @@ private fun ConfigureSingleMediaDialog(
     var adjustContrast by remember { mutableFloatStateOf(1.15f) }
     var adjustSat by remember { mutableFloatStateOf(1.1f) }
 
+    val previewBadge = remember(
+        tool, resizeSpec, selectedPreset, videoFormat, videoQuality, audioFormat, audioQuality,
+        selectedSpeed, blurStrength, filterPreset, flipRotate, gifDurationSec, imageCount,
+        imageAtPercent, splitParts, loopCount
+    ) {
+        when (tool) {
+            MediaStudioTool.RESIZE_VIDEO -> "$resizeSpec · HD Audio Kept"
+            MediaStudioTool.VIDEO_COMPRESSOR -> "$selectedPreset · Audio Kept"
+            MediaStudioTool.VIDEO_CONVERTER -> "${videoFormat.ext.uppercase()} · ${videoQuality.label}"
+            MediaStudioTool.VIDEO_TO_AUDIO, MediaStudioTool.AUDIO_CONVERTER -> "${audioFormat.ext.uppercase()} · ${audioQuality.label}"
+            MediaStudioTool.VIDEO_SPEED, MediaStudioTool.AUDIO_SPEED -> "${selectedSpeed}x speed"
+            MediaStudioTool.BLUR_VIDEO -> "Blur: ${blurStrength.label}"
+            MediaStudioTool.VIDEO_FILTER -> "Filter: ${filterPreset.label}"
+            MediaStudioTool.ADJUST_VIDEO -> "Live color preview"
+            MediaStudioTool.FLIP_ROTATE -> flipRotate.label
+            MediaStudioTool.VIDEO_TO_GIF -> "GIF · ${gifDurationSec}s"
+            MediaStudioTool.VIDEO_TO_IMAGE -> if (imageCount == 1) "Frame @ ${(imageAtPercent * 100).toInt()}%" else "$imageCount frames"
+            MediaStudioTool.SPLIT_VIDEO -> "$splitParts equal parts"
+            MediaStudioTool.LOOP_VIDEO -> "Loop ${loopCount}x"
+            MediaStudioTool.REVERSE_VIDEO -> "Reverse playback"
+            else -> FileUtils.formatFileSize(file.sizeBytes)
+        }
+    }
+
+    val previewCropRatio = when {
+        tool == MediaStudioTool.RESIZE_VIDEO && resizeSpec.startsWith("1:1") -> 1f
+        tool == MediaStudioTool.RESIZE_VIDEO && resizeSpec.startsWith("9:16") -> 9f / 16f
+        else -> null
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(tool.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (tool.isVideoTool) {
+                    StudioVideoPreviewPane(
+                        file = file,
+                        badgeText = previewBadge,
+                        allowTapToPlayVideo = tool != MediaStudioTool.BLUR_VIDEO &&
+                            tool != MediaStudioTool.VIDEO_FILTER &&
+                            tool != MediaStudioTool.ADJUST_VIDEO &&
+                            tool != MediaStudioTool.VIDEO_TO_IMAGE,
+                        cropAspectRatio = previewCropRatio,
+                        blurStrength = if (tool == MediaStudioTool.BLUR_VIDEO) blurStrength else null,
+                        filterPreset = if (tool == MediaStudioTool.VIDEO_FILTER) filterPreset else null,
+                        adjustBrightness = if (tool == MediaStudioTool.ADJUST_VIDEO) adjustBright else 0f,
+                        adjustContrast = if (tool == MediaStudioTool.ADJUST_VIDEO) adjustContrast else 1f,
+                        adjustSaturation = if (tool == MediaStudioTool.ADJUST_VIDEO) adjustSat else 1f,
+                        flipRotateOption = if (tool == MediaStudioTool.FLIP_ROTATE) flipRotate else null,
+                        frameAtPercent = if (tool == MediaStudioTool.VIDEO_TO_IMAGE && imageCount == 1) imageAtPercent else null,
+                        playbackSpeed = if (tool == MediaStudioTool.VIDEO_SPEED) selectedSpeed else 1f
+                    )
+                } else {
+                    StudioAudioPreviewPane(
+                        file = file,
+                        badgeText = previewBadge,
+                        playbackSpeed = if (tool == MediaStudioTool.AUDIO_SPEED) selectedSpeed else 1f
+                    )
+                }
                 Text(
-                    text = file.name,
+                    text = "${file.name} · ${FileUtils.formatFileSize(file.sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1078,12 +1178,12 @@ private fun ConfigureSingleMediaDialog(
                 when (tool) {
                     MediaStudioTool.RESIZE_VIDEO -> {
                         val (dim, br, ratio) = when (resizeSpec) {
-                            "1080p" -> Triple(1080, 4_500_000, null)
-                            "480p" -> Triple(480, 1_100_000, null)
-                            "360p" -> Triple(360, 650_000, null)
-                            "1:1 720" -> Triple(720, 2_200_000, 1f)
-                            "9:16 720" -> Triple(720, 2_200_000, 9f / 16f)
-                            else -> Triple(720, 2_400_000, null)
+                            "1080p" -> Triple(1080, 7_500_000, null)
+                            "480p" -> Triple(480, 1_800_000, null)
+                            "360p" -> Triple(360, 1_000_000, null)
+                            "1:1 720" -> Triple(720, 3_800_000, 1f)
+                            "9:16 720" -> Triple(720, 3_800_000, 9f / 16f)
+                            else -> Triple(720, 3_800_000, null)
                         }
                         onRunResize(dim, br, ratio)
                     }
@@ -1100,6 +1200,7 @@ private fun ConfigureSingleMediaDialog(
                     MediaStudioTool.VIDEO_TO_IMAGE -> onRunVideoToImages(imageCount, imageAtPercent)
                     MediaStudioTool.SPLIT_VIDEO -> onRunSplit(splitParts)
                     MediaStudioTool.LOOP_VIDEO -> onRunLoop(loopCount)
+                    MediaStudioTool.REVERSE_VIDEO -> onRunReverse()
                     else -> Unit
                 }
             }) { Text("Run") }

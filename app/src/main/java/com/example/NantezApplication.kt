@@ -16,20 +16,34 @@ class NantezApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val isLowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 128) <= 96
+        val memClass = am?.memoryClass ?: 128
+        val isUltraLowRam = am?.isLowRamDevice == true || memClass <= 64
+        val isLowRam = isUltraLowRam || memClass <= 96
 
         return ImageLoader.Builder(this)
             .allowRgb565(isLowRam)
             .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (isLowRam) 0.05 else 0.10)
+                    .maxSizePercent(
+                        when {
+                            isUltraLowRam -> 0.03
+                            isLowRam -> 0.05
+                            else -> 0.08
+                        }
+                    )
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "thumb_cache"))
-                    .maxSizeBytes(if (isLowRam) 10L * 1024 * 1024 else 24L * 1024 * 1024)
+                    .maxSizeBytes(
+                        when {
+                            isUltraLowRam -> 6L * 1024 * 1024
+                            isLowRam -> 10L * 1024 * 1024
+                            else -> 16L * 1024 * 1024
+                        }
+                    )
                     .build()
             }
             .respectCacheHeaders(false)

@@ -103,6 +103,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -150,7 +151,9 @@ private enum class GestureHudType {
     BRIGHTNESS,
     VOLUME,
     SEEK_FORWARD,
-    SEEK_BACKWARD
+    SEEK_BACKWARD,
+    EDGE_PREV,
+    EDGE_NEXT
 }
 
 private data class GestureHudState(
@@ -158,6 +161,18 @@ private data class GestureHudState(
     val percent: Float = 0f, // 0f..1f
     val seekDeltaSec: Int = 0
 )
+
+/**
+ * Classifies a tap across the video stage width:
+ * -1 = left edge (instant previous video)
+ * +1 = right edge (instant next video)
+ *  0 = interior (double-tap seek / center controls toggle)
+ */
+internal fun classifyVideoEdgeTap(xFrac: Float): Int = when {
+    xFrac < 0.18f -> -1
+    xFrac > 0.82f -> 1
+    else -> 0
+}
 
 @Composable
 fun InAppMediaPlayer(
@@ -625,9 +640,10 @@ private fun VideoMediaPlayerContent(
 
     var gestureHud by remember { mutableStateOf<GestureHudState?>(null) }
     var hudTick by remember { mutableIntStateOf(0) }
+    var swipeDragOffsetX by remember(file.id) { mutableFloatStateOf(0f) }
     LaunchedEffect(hudTick) {
         if (gestureHud != null) {
-            delay(950L)
+            delay(if (gestureHud?.type == GestureHudType.EDGE_PREV || gestureHud?.type == GestureHudType.EDGE_NEXT) 360L else 950L)
             gestureHud = null
         }
     }
@@ -660,7 +676,7 @@ private fun VideoMediaPlayerContent(
 
     LaunchedEffect(file.id) {
         if (videoCover == null) {
-            val loaded = loadVideoCoverThumbnail(context, file, maxDimPx = 640, forFullscreen = true)
+            val loaded = loadVideoCoverThumbnail(context, file, maxDimPx = 480, forFullscreen = true)
             if (loaded != null) {
                 videoCover = loaded
             }
@@ -685,10 +701,15 @@ private fun VideoMediaPlayerContent(
                     AudioPlaybackController.seekBy(deltaMs)
                 },
                 onNextVideo = {
+                    swipeDragOffsetX = 0f
                     if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
                 },
                 onPrevVideo = {
+                    swipeDragOffsetX = 0f
                     if (hasPrev) onSelectTrack(activePlaylist[currentIndex - 1])
+                },
+                onHorizontalDrag = { dx ->
+                    swipeDragOffsetX = dx
                 },
                 onHudUpdate = { hud ->
                     gestureHud = hud
@@ -700,7 +721,10 @@ private fun VideoMediaPlayerContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .graphicsLayer {
+                    translationX = swipeDragOffsetX * 0.42f
+                },
             contentAlignment = Alignment.Center
         ) {
             Surface(
@@ -1351,7 +1375,22 @@ private fun GestureHudOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val isSeekHud = hud.type == GestureHudType.SEEK_FORWARD || hud.type == GestureHudType.SEEK_BACKWARD
-                    if (isSeekHud) {
+                    val isEdgeHud = hud.type == GestureHudType.EDGE_PREV || hud.type == GestureHudType.EDGE_NEXT
+                    if (isEdgeHud) {
+                        val isNext = hud.type == GestureHudType.EDGE_NEXT
+                        Icon(
+                            imageVector = if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                            contentDescription = null,
+                            tint = Color(0xFFCBB2FF),
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Text(
+                            text = if (isNext) "Next" else "Previous",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    } else if (isSeekHud) {
                         val isFwd = hud.type == GestureHudType.SEEK_FORWARD
                         Icon(
                             imageVector = if (isFwd) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
@@ -1419,6 +1458,7 @@ private fun Modifier.videoStageGestures(
     onSeekBy: (Int) -> Unit,
     onNextVideo: () -> Unit,
     onPrevVideo: () -> Unit,
+    onHorizontalDrag: (Float) -> Unit,
     onHudUpdate: (GestureHudState) -> Unit
 ): Modifier {
     val latestHasPrev by rememberUpdatedState(hasPrev)
@@ -1427,6 +1467,7 @@ private fun Modifier.videoStageGestures(
     val latestSeekBy by rememberUpdatedState(onSeekBy)
     val latestNextVideo by rememberUpdatedState(onNextVideo)
     val latestPrevVideo by rememberUpdatedState(onPrevVideo)
+    val latestHorizontalDrag by rememberUpdatedState(onHorizontalDrag)
     val latestHudUpdate by rememberUpdatedState(onHudUpdate)
 
     return pointerInput(fileId, autoScrollMode) {
@@ -1449,9 +1490,9 @@ private fun Modifier.videoStageGestures(
                 val heightPx = size.height.toFloat().coerceAtLeast(320f)
                 val xFrac = down.position.x / widthPx
 
-                val hThreshold = maxOf(widthPx * 0.16f, 64.dp.toPx()).coerceAtLeast(touchSlop * 2.5f)
-                val vThreshold = minOf(heightPx * 0.06f, 40.dp.toPx()).coerceAtLeast(touchSlop * 1.25f)
-                val hLockMinPx = maxOf(touchSlop * 2f, 26.dp.toPx())
+                val hThreshold = maxOf(widthPx * 0.12f, 52.dp.toPx()).coerceAtLeast(touchSlop * 2.0f)
+                val vThreshold = minOf(heightPx * 0.055f, 36.dp.toPx()).coerceAtLeast(touchSlop * 1.15f)
+                val hLockMinPx = maxOf(touchSlop * 1.6f, 20.dp.toPx())
 
                 var accumDx = 0f
                 var accumDy = 0f
@@ -1468,55 +1509,73 @@ private fun Modifier.videoStageGestures(
                     val event = awaitPointerEvent()
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (!change.pressed) {
+                        latestHorizontalDrag(0f)
                         if (!movedPastSlop && !change.isConsumed) {
-                            val nowMs = android.os.SystemClock.uptimeMillis()
-                            val side = when {
-                                xFrac < 0.38f -> -1
-                                xFrac > 0.62f -> 1
-                                else -> 0
-                            }
-                            if (side != 0 && activeSeekSide == side && (nowMs - lastSeekTapMs) <= 650L) {
-                                pendingSingleTapJob?.cancel()
-                                activeSeekAccumSec += 10
-                                lastSeekTapMs = nowMs
-                                latestSeekBy(side * 10_000)
-                                latestHudUpdate(
-                                    GestureHudState(
-                                        type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
-                                        seekDeltaSec = activeSeekAccumSec
-                                    )
-                                )
-                            } else if (side != 0 && lastTapSide == side && (nowMs - lastTapTimeMs) <= 320L) {
-                                pendingSingleTapJob?.cancel()
-                                activeSeekSide = side
-                                activeSeekAccumSec = 10
-                                lastSeekTapMs = nowMs
-                                lastTapTimeMs = 0L
-                                latestSeekBy(side * 10_000)
-                                latestHudUpdate(
-                                    GestureHudState(
-                                        type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
-                                        seekDeltaSec = 10
-                                    )
-                                )
-                            } else if (side != 0) {
-                                activeSeekSide = 0
-                                activeSeekAccumSec = 0
-                                lastTapTimeMs = nowMs
-                                lastTapSide = side
-                                pendingSingleTapJob?.cancel()
-                                pendingSingleTapJob = launch {
-                                    delay(220L)
-                                    lastTapTimeMs = 0L
-                                    lastTapSide = 0
-                                    latestTapToggle()
-                                }
-                            } else {
+                            val edgeZone = classifyVideoEdgeTap(xFrac)
+                            if (edgeZone == -1 && latestHasPrev) {
                                 pendingSingleTapJob?.cancel()
                                 activeSeekSide = 0
                                 lastTapTimeMs = 0L
                                 lastTapSide = 0
-                                latestTapToggle()
+                                latestHudUpdate(GestureHudState(GestureHudType.EDGE_PREV))
+                                latestPrevVideo()
+                            } else if (edgeZone == 1 && latestHasNext) {
+                                pendingSingleTapJob?.cancel()
+                                activeSeekSide = 0
+                                lastTapTimeMs = 0L
+                                lastTapSide = 0
+                                latestHudUpdate(GestureHudState(GestureHudType.EDGE_NEXT))
+                                latestNextVideo()
+                            } else {
+                                val nowMs = android.os.SystemClock.uptimeMillis()
+                                val side = when {
+                                    xFrac < 0.40f -> -1
+                                    xFrac > 0.60f -> 1
+                                    else -> 0
+                                }
+                                if (side != 0 && activeSeekSide == side && (nowMs - lastSeekTapMs) <= 650L) {
+                                    pendingSingleTapJob?.cancel()
+                                    activeSeekAccumSec += 10
+                                    lastSeekTapMs = nowMs
+                                    latestSeekBy(side * 10_000)
+                                    latestHudUpdate(
+                                        GestureHudState(
+                                            type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
+                                            seekDeltaSec = activeSeekAccumSec
+                                        )
+                                    )
+                                } else if (side != 0 && lastTapSide == side && (nowMs - lastTapTimeMs) <= 320L) {
+                                    pendingSingleTapJob?.cancel()
+                                    activeSeekSide = side
+                                    activeSeekAccumSec = 10
+                                    lastSeekTapMs = nowMs
+                                    lastTapTimeMs = 0L
+                                    latestSeekBy(side * 10_000)
+                                    latestHudUpdate(
+                                        GestureHudState(
+                                            type = if (side > 0) GestureHudType.SEEK_FORWARD else GestureHudType.SEEK_BACKWARD,
+                                            seekDeltaSec = 10
+                                        )
+                                    )
+                                } else if (side != 0) {
+                                    activeSeekSide = 0
+                                    activeSeekAccumSec = 0
+                                    lastTapTimeMs = nowMs
+                                    lastTapSide = side
+                                    pendingSingleTapJob?.cancel()
+                                    pendingSingleTapJob = launch {
+                                        delay(220L)
+                                        lastTapTimeMs = 0L
+                                        lastTapSide = 0
+                                        latestTapToggle()
+                                    }
+                                } else {
+                                    pendingSingleTapJob?.cancel()
+                                    activeSeekSide = 0
+                                    lastTapTimeMs = 0L
+                                    lastTapSide = 0
+                                    latestTapToggle()
+                                }
                             }
                         } else {
                             pendingSingleTapJob?.cancel()
@@ -1548,7 +1607,7 @@ private fun Modifier.videoStageGestures(
                             } else {
                                 1 // Left/Right vertical swipe adjusts brightness / volume
                             }
-                        } else if (abs(accumDx) > abs(accumDy) * 1.75f && abs(accumDx) > hLockMinPx) {
+                        } else if (abs(accumDx) > abs(accumDy) * 1.55f && abs(accumDx) > hLockMinPx) {
                             gestureMode = if (!autoScrollMode) 2 else 99
                         }
                     }
@@ -1573,11 +1632,15 @@ private fun Modifier.videoStageGestures(
                     } else if (gestureMode == 2) {
                         change.consume()
                         if (!hasTriggeredSwitch) {
+                            val clampedDrag = accumDx.coerceIn(-widthPx * 0.35f, widthPx * 0.35f)
+                            latestHorizontalDrag(clampedDrag)
                             if (accumDx <= -hThreshold && latestHasNext) {
                                 hasTriggeredSwitch = true
+                                latestHorizontalDrag(0f)
                                 latestNextVideo()
                             } else if (accumDx >= hThreshold && latestHasPrev) {
                                 hasTriggeredSwitch = true
+                                latestHorizontalDrag(0f)
                                 latestPrevVideo()
                             }
                         }

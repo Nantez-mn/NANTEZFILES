@@ -45,11 +45,11 @@ enum class TrimRegionMode(val label: String) {
 
 enum class VideoExportQuality(val label: String, val maxDimension: Int, val bitrate: Int) {
     ORIGINAL("Original", 0, 0),
-    UHD_4K("4K (2160p)", 2160, 12_000_000),
-    FHD_1080P("1080p HD", 1080, 5_000_000),
-    HD_720P("720p HD", 720, 2_400_000),
-    SD_480P("480p Balanced", 480, 1_100_000),
-    LOW_360P("360p Small", 360, 600_000)
+    UHD_4K("4K (2160p)", 2160, 16_000_000),
+    FHD_1080P("1080p HD", 1080, 7_500_000),
+    HD_720P("720p HD", 720, 3_800_000),
+    SD_480P("480p Balanced", 480, 1_800_000),
+    LOW_360P("360p Small", 360, 1_000_000)
 }
 
 enum class VideoExportFormat(val ext: String, val label: String) {
@@ -351,9 +351,9 @@ class MediaToolsEngine(
             if (needTranscode) {
                 val maxDim = videoQuality.maxDimension.takeIf { it > 0 } ?: 720
                 val bitrate = videoQuality.bitrate.takeIf { it > 0 } ?: 2_400_000
-                onProgress(0.15f, "Encoding ${videoQuality.label} (${videoFormat.ext.uppercase()})…")
+                onProgress(0.10f, "Encoding ${videoQuality.label} (${videoFormat.ext.uppercase()})…")
                 val ok = runCatching {
-                    transcodeCroppedOrScaledVideo(
+                    MediaCodecSurfaceTranscoder.transcodeVideo(
                         srcFile = local,
                         outFile = outFile,
                         startUs = startUs,
@@ -361,7 +361,7 @@ class MediaToolsEngine(
                         trimMode = trimMode,
                         targetAspect = crop.ratio,
                         maxDimension = maxDim,
-                        bitrate = bitrate,
+                        requestedBitrate = bitrate,
                         speed = speed,
                         muxerOutputFormat = muxFormat,
                         onProgress = onProgress
@@ -369,7 +369,25 @@ class MediaToolsEngine(
                     true
                 }.getOrDefault(false)
                 if (!ok) {
-                    muxTracksRange(local, outFile, includeVideo = true, startUs = startUs, endUs = endUs, trimMode = trimMode, speed = speed, muxerOutputFormat = muxFormat, onProgress = onProgress)
+                    val fallbackOk = runCatching {
+                        transcodeCroppedOrScaledVideo(
+                            srcFile = local,
+                            outFile = outFile,
+                            startUs = startUs,
+                            endUs = endUs,
+                            trimMode = trimMode,
+                            targetAspect = crop.ratio,
+                            maxDimension = maxDim,
+                            bitrate = bitrate,
+                            speed = speed,
+                            muxerOutputFormat = muxFormat,
+                            onProgress = onProgress
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (!fallbackOk) {
+                        muxTracksRange(local, outFile, includeVideo = true, startUs = startUs, endUs = endUs, trimMode = trimMode, speed = speed, muxerOutputFormat = muxFormat, onProgress = onProgress)
+                    }
                 }
             } else {
                 onProgress(0.2f, "Processing tracks…")
@@ -414,15 +432,15 @@ class MediaToolsEngine(
             val base = source.name.substringBeforeLast('.', source.name)
             val outFile = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "${base}_compressed.mp4")
             val (maxDim, bitrate) = when {
-                qualityPreset.contains("4K", ignoreCase = true) || qualityPreset.contains("2160") -> 2160 to 12_000_000
-                qualityPreset.contains("1080") -> 1080 to 5_000_000
-                qualityPreset.contains("720") -> 720 to 2_400_000
-                qualityPreset.contains("360") -> 360 to 550_000
-                else -> 480 to 950_000
+                qualityPreset.contains("4K", ignoreCase = true) || qualityPreset.contains("2160") -> 2160 to 16_000_000
+                qualityPreset.contains("1080") -> 1080 to 7_500_000
+                qualityPreset.contains("720") -> 720 to 3_800_000
+                qualityPreset.contains("360") -> 360 to 1_000_000
+                else -> 480 to 1_800_000
             }
-            onProgress(0.15f, "Compressing video ($qualityPreset)…")
+            onProgress(0.10f, "Compressing video ($qualityPreset)…")
             val ok = runCatching {
-                transcodeCroppedOrScaledVideo(
+                MediaCodecSurfaceTranscoder.transcodeVideo(
                     srcFile = local,
                     outFile = outFile,
                     startUs = 0L,
@@ -430,7 +448,7 @@ class MediaToolsEngine(
                     trimMode = TrimRegionMode.TRIM_SIDES,
                     targetAspect = null,
                     maxDimension = maxDim,
-                    bitrate = bitrate,
+                    requestedBitrate = bitrate,
                     speed = 1f,
                     muxerOutputFormat = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
                     onProgress = onProgress
@@ -438,8 +456,25 @@ class MediaToolsEngine(
                 true
             }.getOrDefault(false)
             if (!ok) {
-                // Safe remux fallback if device hardware codec refuses surface/color format
-                muxTracksRange(local, outFile, includeVideo = true, startUs = 0L, endUs = Long.MAX_VALUE, speed = 1f, onProgress = onProgress)
+                val fallbackOk = runCatching {
+                    transcodeCroppedOrScaledVideo(
+                        srcFile = local,
+                        outFile = outFile,
+                        startUs = 0L,
+                        endUs = Long.MAX_VALUE,
+                        trimMode = TrimRegionMode.TRIM_SIDES,
+                        targetAspect = null,
+                        maxDimension = maxDim,
+                        bitrate = bitrate,
+                        speed = 1f,
+                        muxerOutputFormat = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                        onProgress = onProgress
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!fallbackOk) {
+                    muxTracksRange(local, outFile, includeVideo = true, startUs = 0L, endUs = Long.MAX_VALUE, speed = 1f, onProgress = onProgress)
+                }
             }
             outFile
         }
@@ -1292,21 +1327,22 @@ class MediaToolsEngine(
         onProgress: (Float, String) -> Unit
     ) {
         val mmr = MediaMetadataRetriever()
-        val bitmaps = mutableListOf<Pair<Long, Bitmap>>()
+        val tempVideoOnly = File(outFile.parentFile, "${outFile.nameWithoutExtension}_vtmp.mp4")
         try {
             mmr.setDataSource(srcFile.absolutePath)
             val totalDurUs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L) * 1000L
+            val rotationHint = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val safeStart = startUs.coerceIn(0L, totalDurUs)
             val safeEnd = minOf(endUs, totalDurUs).coerceAtLeast(safeStart + 500_000L)
-            val fps = 12
+            val fps = 24
             val frameTimestamps: List<Long> = if (trimMode == TrimRegionMode.TRIM_SIDES) {
                 val spanUs = (safeEnd - safeStart).coerceAtLeast(500_000L)
-                val cnt = ((spanUs / 1_000_000.0) * fps).toInt().coerceIn(8, 180)
+                val cnt = ((spanUs / 1_000_000.0) * fps).toInt().coerceIn(12, 360)
                 val step = spanUs / cnt
                 (0 until cnt).map { i -> safeStart + i * step }
             } else {
                 val keepUs = (safeStart + (totalDurUs - safeEnd)).coerceAtLeast(500_000L)
-                val cnt = ((keepUs / 1_000_000.0) * fps).toInt().coerceIn(8, 180)
+                val cnt = ((keepUs / 1_000_000.0) * fps).toInt().coerceIn(12, 360)
                 val step = keepUs / cnt
                 (0 until cnt).map { i ->
                     val logical = i * step
@@ -1322,6 +1358,7 @@ class MediaToolsEngine(
 
             var outW = 0
             var outH = 0
+            var argbScratch: IntArray? = null
             val encoder = MediaCodec.createEncoderByType("video/avc")
             var muxer: MediaMuxer? = null
             var videoTrack = -1
@@ -1330,14 +1367,16 @@ class MediaToolsEngine(
             try {
                 for (i in 0 until frameCount) {
                     val tUs = frameTimestamps[i]
-                    onProgress(0.15f + 0.75f * (i.toFloat() / frameCount), "Encoding frame ${i + 1}/$frameCount…")
-                    val raw = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                    onProgress(0.15f + 0.72f * (i.toFloat() / frameCount), "Encoding frame ${i + 1}/$frameCount…")
+                    val raw = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: continue
                     val processed = cropAndScaleBitmap(raw, targetAspect, maxDimension)
                     if (processed !== raw) raw.recycle()
 
                     if (outW == 0) {
-                        outW = (processed.width / 2) * 2
-                        outH = (processed.height / 2) * 2
+                        outW = ((processed.width / 2) * 2).coerceAtLeast(16)
+                        outH = ((processed.height / 2) * 2).coerceAtLeast(16)
                         val encFormat = MediaFormat.createVideoFormat("video/avc", outW, outH).apply {
                             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
                             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -1346,7 +1385,9 @@ class MediaToolsEngine(
                         }
                         encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                         encoder.start()
-                        muxer = MediaMuxer(outFile.absolutePath, muxerOutputFormat)
+                        muxer = MediaMuxer(tempVideoOnly.absolutePath, muxerOutputFormat)
+                        if (rotationHint != 0) runCatching { muxer.setOrientationHint(rotationHint) }
+                        argbScratch = IntArray(outW * outH)
                     }
 
                     val exact = if (processed.width != outW || processed.height != outH) {
@@ -1355,16 +1396,19 @@ class MediaToolsEngine(
 
                     val logicalUs = (i.toDouble() / frameCount.coerceAtLeast(1)) * totalOutputSpanUs
                     val ptsUs = (logicalUs / speed).toLong()
-                    val yuv = bitmapToNv21(exact, outW, outH)
-                    exact.recycle()
-
                     val inIdx = encoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
-                        val inBuf = encoder.getInputBuffer(inIdx)
-                        inBuf?.clear()
-                        inBuf?.put(yuv, 0, minOf(yuv.size, inBuf.capacity()))
-                        encoder.queueInputBuffer(inIdx, 0, yuv.size, ptsUs, 0)
+                        MediaCodecSurfaceTranscoder.queueBitmapToVideoEncoder(
+                            encoder = encoder,
+                            inIdx = inIdx,
+                            bitmap = exact,
+                            width = outW,
+                            height = outH,
+                            ptsUs = ptsUs,
+                            argbScratch = argbScratch!!
+                        )
                     }
+                    exact.recycle()
 
                     val bufInfo = MediaCodec.BufferInfo()
                     while (true) {
@@ -1389,7 +1433,6 @@ class MediaToolsEngine(
                     }
                 }
 
-                // Signal EOS
                 val eosIdx = encoder.dequeueInputBuffer(10_000)
                 if (eosIdx >= 0) {
                     encoder.queueInputBuffer(eosIdx, 0, 0, (totalOutputSpanUs / speed).toLong(), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -1415,15 +1458,21 @@ class MediaToolsEngine(
                     }
                 }
                 require(muxerStarted) { "Encoder produced no frames" }
-                onProgress(1f, "Done")
             } finally {
                 runCatching { encoder.stop() }
                 runCatching { encoder.release() }
                 if (muxerStarted) runCatching { muxer?.stop() }
                 runCatching { muxer?.release() }
             }
+
+            // Re-attach original audio when full-span 1x trim is used
+            val canCopyAudio = trimMode == TrimRegionMode.TRIM_SIDES && startUs == 0L && kotlin.math.abs(speed - 1f) < 0.05f
+            if (!canCopyAudio || !MediaCodecSurfaceTranscoder.remuxVideoWithOriginalAudio(tempVideoOnly, srcFile, outFile, rotationHint)) {
+                tempVideoOnly.copyTo(outFile, overwrite = true)
+            }
+            onProgress(1f, "Done")
         } finally {
-            bitmaps.forEach { if (!it.second.isRecycled) it.second.recycle() }
+            tempVideoOnly.delete()
             runCatching { mmr.release() }
         }
     }

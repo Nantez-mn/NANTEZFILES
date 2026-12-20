@@ -62,17 +62,35 @@ class VideoEffectsEngine(
             val local = fileRepository.resolveLocalTempCopy(source)
             val base = source.name.substringBeforeLast('.', source.name)
             val outFile = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "${base}_${maxDimension}p.mp4")
-            encodeTransformedVideo(
-                srcFile = local,
-                outFile = outFile,
-                maxDimension = maxDimension.coerceIn(240, 1080),
-                bitrate = bitrate.coerceIn(450_000, 6_000_000),
-                fps = 14,
-                maxFrames = 210,
-                reverseOrder = false,
-                onProgress = onProgress
-            ) { raw ->
-                cropAndScale(raw, aspectRatio, maxDimension)
+            val ok = runCatching {
+                MediaCodecSurfaceTranscoder.transcodeVideo(
+                    srcFile = local,
+                    outFile = outFile,
+                    startUs = 0L,
+                    endUs = Long.MAX_VALUE,
+                    trimMode = TrimRegionMode.TRIM_SIDES,
+                    targetAspect = aspectRatio,
+                    maxDimension = maxDimension.coerceIn(240, 2160),
+                    requestedBitrate = bitrate.coerceIn(850_000, 16_000_000),
+                    speed = 1f,
+                    muxerOutputFormat = MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                    onProgress = onProgress
+                )
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                encodeTransformedVideo(
+                    srcFile = local,
+                    outFile = outFile,
+                    maxDimension = maxDimension.coerceIn(240, 1080),
+                    bitrate = bitrate.coerceIn(950_000, 7_500_000),
+                    fps = 24,
+                    maxFrames = 360,
+                    reverseOrder = false,
+                    onProgress = onProgress
+                ) { raw ->
+                    cropAndScale(raw, aspectRatio, maxDimension)
+                }
             }
             outFile
         }
@@ -91,9 +109,9 @@ class VideoEffectsEngine(
                 srcFile = local,
                 outFile = outFile,
                 maxDimension = 640,
-                bitrate = 1_800_000,
-                fps = 12,
-                maxFrames = 180,
+                bitrate = 2_600_000,
+                fps = 20,
+                maxFrames = 300,
                 reverseOrder = false,
                 onProgress = onProgress
             ) { raw ->
@@ -121,9 +139,9 @@ class VideoEffectsEngine(
                 srcFile = local,
                 outFile = outFile,
                 maxDimension = 720,
-                bitrate = 2_200_000,
-                fps = 12,
-                maxFrames = 180,
+                bitrate = 3_800_000,
+                fps = 24,
+                maxFrames = 360,
                 reverseOrder = false,
                 onProgress = onProgress
             ) { raw ->
@@ -152,9 +170,9 @@ class VideoEffectsEngine(
                 srcFile = local,
                 outFile = outFile,
                 maxDimension = 720,
-                bitrate = 2_200_000,
-                fps = 12,
-                maxFrames = 180,
+                bitrate = 3_800_000,
+                fps = 24,
+                maxFrames = 360,
                 reverseOrder = false,
                 onProgress = onProgress
             ) { raw ->
@@ -181,9 +199,9 @@ class VideoEffectsEngine(
                 srcFile = local,
                 outFile = outFile,
                 maxDimension = 720,
-                bitrate = 2_200_000,
-                fps = 12,
-                maxFrames = 180,
+                bitrate = 3_800_000,
+                fps = 24,
+                maxFrames = 360,
                 reverseOrder = false,
                 onProgress = onProgress
             ) { raw ->
@@ -746,16 +764,17 @@ class VideoEffectsEngine(
         transform: (Bitmap) -> Bitmap
     ) {
         val mmr = MediaMetadataRetriever()
+        val tempVideoOnly = File(outFile.parentFile, "${outFile.nameWithoutExtension}_vtmp.mp4")
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var videoTrack = -1
         var argbBuf: IntArray? = null
-        var yuvBuf: ByteArray? = null
         try {
             mmr.setDataSource(srcFile.absolutePath)
             val totalDurUs = ((mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 3000L) * 1000L)
                 .coerceAtLeast(500_000L)
+            val rotationHint = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val frameCount = ((totalDurUs / 1_000_000.0) * fps).toInt().coerceIn(8, maxFrames)
             val stepUs = totalDurUs / frameCount
             val timestamps = (0 until frameCount).map { i ->
@@ -767,8 +786,10 @@ class VideoEffectsEngine(
             val bufInfo = MediaCodec.BufferInfo()
             for (i in timestamps.indices) {
                 val tUs = timestamps[i].coerceIn(0L, totalDurUs)
-                onProgress(0.1f + 0.8f * (i.toFloat() / frameCount), "Processing frame ${i + 1}/$frameCount…")
-                val raw = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+                onProgress(0.1f + 0.78f * (i.toFloat() / frameCount), "Processing frame ${i + 1}/$frameCount…")
+                val raw = mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: continue
                 val processed = transform(raw)
                 if (processed !== raw) raw.recycle()
 
@@ -787,28 +808,30 @@ class VideoEffectsEngine(
                         configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                         start()
                     }
-                    muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    muxer = MediaMuxer(tempVideoOnly.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    if (rotationHint != 0) runCatching { muxer.setOrientationHint(rotationHint) }
                     argbBuf = IntArray(outW * outH)
-                    yuvBuf = ByteArray(outW * outH * 3 / 2)
                 }
 
                 val exact = if (processed.width != outW || processed.height != outH) {
                     Bitmap.createScaledBitmap(processed, outW, outH, true).also { processed.recycle() }
                 } else processed
 
-                val yuv = yuvBuf!!
-                fillNv21(exact, outW, outH, argbBuf!!, yuv)
-                exact.recycle()
-
                 val ptsUs = (i.toLong() * 1_000_000L) / fps
                 val enc = encoder!!
                 val inIdx = enc.dequeueInputBuffer(10_000)
                 if (inIdx >= 0) {
-                    val inBuf = enc.getInputBuffer(inIdx)
-                    inBuf?.clear()
-                    inBuf?.put(yuv, 0, minOf(yuv.size, inBuf.capacity()))
-                    enc.queueInputBuffer(inIdx, 0, minOf(yuv.size, inBuf?.capacity() ?: 0), ptsUs, 0)
+                    MediaCodecSurfaceTranscoder.queueBitmapToVideoEncoder(
+                        encoder = enc,
+                        inIdx = inIdx,
+                        bitmap = exact,
+                        width = outW,
+                        height = outH,
+                        ptsUs = ptsUs,
+                        argbScratch = argbBuf!!
+                    )
                 }
+                exact.recycle()
 
                 while (true) {
                     val outIdx = enc.dequeueOutputBuffer(bufInfo, 5_000)
@@ -855,11 +878,23 @@ class VideoEffectsEngine(
                 } else break
             }
             require(muxerStarted) { "Encoder produced no video output" }
+            runCatching { encoder?.stop(); encoder?.release() }
+            encoder = null
+            if (muxerStarted) runCatching { muxer?.stop() }
+            muxerStarted = false
+            runCatching { muxer?.release() }
+            muxer = null
+
+            // Preserve original audio on forward transformations
+            if (reverseOrder || !MediaCodecSurfaceTranscoder.remuxVideoWithOriginalAudio(tempVideoOnly, srcFile, outFile, rotationHint)) {
+                tempVideoOnly.copyTo(outFile, overwrite = true)
+            }
             onProgress(1f, "Done")
         } finally {
             runCatching { encoder?.stop(); encoder?.release() }
             if (muxerStarted) runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
+            tempVideoOnly.delete()
             runCatching { mmr.release() }
         }
     }
