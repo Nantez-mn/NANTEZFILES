@@ -184,7 +184,8 @@ fun FilePreviewScreen(
     onOpenExternal: (ManagedFile) -> Unit,
     onDeleteAndExit: (ManagedFile) -> Unit,
     onCopyTo: (ManagedFile) -> Unit = {},
-    onMoveTo: (ManagedFile) -> Unit = {}
+    onMoveTo: (ManagedFile) -> Unit = {},
+    onEditImage: (ManagedFile) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = file.extension.lowercase()
@@ -210,7 +211,7 @@ fun FilePreviewScreen(
     var isTouchingMenu by remember { mutableStateOf(false) }
     val menuScrollState = rememberScrollState()
 
-    var photoControlsVisible by remember(file.id) { mutableStateOf(true) }
+    var photoControlsVisible by remember { mutableStateOf(false) }
     var photoInteractTick by remember { mutableIntStateOf(0) }
     var isTouchingPhotoBar by remember { mutableStateOf(false) }
     val photoBarScrollState = rememberScrollState()
@@ -484,25 +485,41 @@ fun FilePreviewScreen(
                                             ?: break
                                         if (event.changes.none { it.pressed }) {
                                             if (!moved && !wasMultiTouch && !didTriggerSwipe && !change.isConsumed) {
-                                                val nowMs = System.currentTimeMillis()
-                                                if (nowMs - lastTapMs <= 280L) {
+                                                val xFrac = down.position.x / widthPx.coerceAtLeast(1f)
+                                                val edgeZone = if (zoomScale <= 1.05f) {
+                                                    com.example.ui.components.classifyVideoEdgeTap(xFrac)
+                                                } else 0
+                                                if (edgeZone == -1 && hasPrevPhoto) {
                                                     singleTapJob?.cancel()
                                                     singleTapJob = null
                                                     lastTapMs = 0L
-                                                    if (zoomScale > 1.15f) {
-                                                        zoomScale = 1f
-                                                        panOffset = Offset.Zero
-                                                    } else {
-                                                        zoomScale = 2.5f
-                                                        panOffset = Offset.Zero
-                                                    }
-                                                } else {
-                                                    lastTapMs = nowMs
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                } else if (edgeZone == 1 && hasNextPhoto) {
                                                     singleTapJob?.cancel()
-                                                    singleTapJob = photoGestureScope.launch {
-                                                        delay(280L)
-                                                        photoControlsVisible = !photoControlsVisible
-                                                        if (photoControlsVisible) photoInteractTick++
+                                                    singleTapJob = null
+                                                    lastTapMs = 0L
+                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                } else {
+                                                    val nowMs = System.currentTimeMillis()
+                                                    if (nowMs - lastTapMs <= 280L) {
+                                                        singleTapJob?.cancel()
+                                                        singleTapJob = null
+                                                        lastTapMs = 0L
+                                                        if (zoomScale > 1.15f) {
+                                                            zoomScale = 1f
+                                                            panOffset = Offset.Zero
+                                                        } else {
+                                                            zoomScale = 2.5f
+                                                            panOffset = Offset.Zero
+                                                        }
+                                                    } else {
+                                                        lastTapMs = nowMs
+                                                        singleTapJob?.cancel()
+                                                        singleTapJob = photoGestureScope.launch {
+                                                            delay(280L)
+                                                            photoControlsVisible = !photoControlsVisible
+                                                            if (photoControlsVisible) photoInteractTick++
+                                                        }
                                                     }
                                                 }
                                             } else if (zoomScale <= 1.05f && !wasMultiTouch && !didTriggerSwipe && abs(accumDx) > abs(accumDy) * 1.2f) {
@@ -1152,6 +1169,33 @@ fun FilePreviewScreen(
                     HorizontalDivider()
 
                     if (isImageFile) {
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Edit,
+                            label = "Edits (Crop, Contrast, Blur, Filters…)",
+                            tint = MaterialTheme.colorScheme.primary,
+                            testTag = "preview_menu_image_edits",
+                            onClick = {
+                                menuExpanded = false
+                                onEditImage(file)
+                            }
+                        )
+                        if (ext == "gif") {
+                            PreviewMenuActionRow(
+                                icon = Icons.Rounded.Gif,
+                                label = "Share / Add GIF to Keyboard",
+                                tint = MaterialTheme.colorScheme.primary,
+                                testTag = "preview_menu_gif_keyboard",
+                                onClick = {
+                                    menuExpanded = false
+                                    FileUtils.shareGifForKeyboard(context, file)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "GIF link copied — share to WhatsApp or paste into Gboard!",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                        }
                         PreviewMenuActionRow(
                             icon = Icons.AutoMirrored.Rounded.ExitToApp,
                             label = "Exit Image",

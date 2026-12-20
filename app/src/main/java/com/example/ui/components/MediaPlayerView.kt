@@ -151,9 +151,7 @@ private enum class GestureHudType {
     BRIGHTNESS,
     VOLUME,
     SEEK_FORWARD,
-    SEEK_BACKWARD,
-    EDGE_PREV,
-    EDGE_NEXT
+    SEEK_BACKWARD
 }
 
 private data class GestureHudState(
@@ -643,7 +641,7 @@ private fun VideoMediaPlayerContent(
     var swipeDragOffsetX by remember(file.id) { mutableFloatStateOf(0f) }
     LaunchedEffect(hudTick) {
         if (gestureHud != null) {
-            delay(if (gestureHud?.type == GestureHudType.EDGE_PREV || gestureHud?.type == GestureHudType.EDGE_NEXT) 360L else 950L)
+            delay(950L)
             gestureHud = null
         }
     }
@@ -1375,22 +1373,7 @@ private fun GestureHudOverlay(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val isSeekHud = hud.type == GestureHudType.SEEK_FORWARD || hud.type == GestureHudType.SEEK_BACKWARD
-                    val isEdgeHud = hud.type == GestureHudType.EDGE_PREV || hud.type == GestureHudType.EDGE_NEXT
-                    if (isEdgeHud) {
-                        val isNext = hud.type == GestureHudType.EDGE_NEXT
-                        Icon(
-                            imageVector = if (isNext) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
-                            contentDescription = null,
-                            tint = Color(0xFFCBB2FF),
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Text(
-                            text = if (isNext) "Next" else "Previous",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else if (isSeekHud) {
+                    if (isSeekHud) {
                         val isFwd = hud.type == GestureHudType.SEEK_FORWARD
                         Icon(
                             imageVector = if (isFwd) Icons.Rounded.Forward10 else Icons.Rounded.Replay10,
@@ -1517,14 +1500,12 @@ private fun Modifier.videoStageGestures(
                                 activeSeekSide = 0
                                 lastTapTimeMs = 0L
                                 lastTapSide = 0
-                                latestHudUpdate(GestureHudState(GestureHudType.EDGE_PREV))
                                 latestPrevVideo()
                             } else if (edgeZone == 1 && latestHasNext) {
                                 pendingSingleTapJob?.cancel()
                                 activeSeekSide = 0
                                 lastTapTimeMs = 0L
                                 lastTapSide = 0
-                                latestHudUpdate(GestureHudState(GestureHudType.EDGE_NEXT))
                                 latestNextVideo()
                             } else {
                                 val nowMs = android.os.SystemClock.uptimeMillis()

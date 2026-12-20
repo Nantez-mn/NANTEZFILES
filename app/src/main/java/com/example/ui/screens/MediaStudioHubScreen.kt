@@ -70,6 +70,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -78,12 +79,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -221,7 +226,7 @@ fun MediaStudioHubScreen(
     onRunMediaSpeed: (ManagedFile, Boolean, Float) -> Unit,
     onRunVideoCompress: (ManagedFile, String) -> Unit,
     onRunMediaMerge: (List<ManagedFile>, Boolean, String) -> Unit,
-    onRunSetRingtone: (ManagedFile) -> Unit,
+    onRunSetRingtone: (ManagedFile, Long, Long) -> Unit,
     onRunResizeVideo: (ManagedFile, Int, Int, Float?) -> Unit = { _, _, _, _ -> },
     onRunBlurVideo: (ManagedFile, BlurStrength) -> Unit = { _, _ -> },
     onRunVideoFilter: (ManagedFile, VideoFilterPreset) -> Unit = { _, _ -> },
@@ -232,7 +237,7 @@ fun MediaStudioHubScreen(
     onRunVideoToImages: (ManagedFile, Int, Float) -> Unit = { _, _, _ -> },
     onRunSplitVideo: (ManagedFile, Int) -> Unit = { _, _ -> },
     onRunLoopVideo: (ManagedFile, Int) -> Unit = { _, _ -> },
-    onRunAddMusicToVideo: (ManagedFile, ManagedFile) -> Unit = { _, _ -> },
+    onRunAddMusicToVideo: (ManagedFile, ManagedFile, Long, Long) -> Unit = { _, _, _, _ -> },
     onOpenUniversalConvertForFile: (ManagedFile) -> Unit,
     onPreviewOutput: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
@@ -308,18 +313,6 @@ fun MediaStudioHubScreen(
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
-                },
-                actions = {
-                    IconButton(
-                        onClick = onOpenDocumentConverter,
-                        modifier = Modifier.testTag("studio_open_doc_converter")
-                    ) {
-                        Icon(
-                            Icons.Rounded.SwapHoriz,
-                            contentDescription = "Document & Archive Converter",
-                            tint = Color.White
-                        )
-                    }
                 }
             )
         },
@@ -400,11 +393,11 @@ fun MediaStudioHubScreen(
                     }
                 }
 
-                // Compact Audio & Documents section header
+                // Compact Audio Tools section header
                 item {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "AUDIO & CONVERTER",
+                        text = "AUDIO TOOLS",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
@@ -412,7 +405,7 @@ fun MediaStudioHubScreen(
                     )
                 }
 
-                // Audio + Document converter in the exact same clean 3-column compact card layout
+                // Audio tools in the exact same clean 3-column compact card layout
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -451,15 +444,7 @@ fun MediaStudioHubScreen(
                                         .testTag("studio_tool_${tool.name.lowercase()}")
                                 )
                             }
-                            CompactActionCard(
-                                label = "Doc & Zip\nConverter",
-                                icon = Icons.Rounded.SwapHoriz,
-                                accentColor = Color(0xFF6D28D9),
-                                onClick = onOpenDocumentConverter,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("studio_tool_doc_converter")
-                            )
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -598,36 +583,27 @@ fun MediaStudioHubScreen(
             }
             tool == MediaStudioTool.ADD_MUSIC && currentPick != null && pickedAudioForMusic != null -> {
                 val chosenAudio = pickedAudioForMusic!!
-                AlertDialog(
-                    onDismissRequest = { resetActiveTool() },
-                    title = { Text("Add Music Preview") },
-                    text = {
-                        Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StudioVideoPreviewPane(
-                                file = currentPick,
-                                badgeText = "Video · ${FileUtils.formatFileSize(currentPick.sizeBytes)}"
-                            )
-                            StudioAudioPreviewPane(
-                                file = chosenAudio,
-                                badgeText = "Music Track"
-                            )
-                            TextButton(onClick = { waitingForSecondAudioPick = true }) {
-                                Text("Change Music Track")
-                            }
-                        }
+                AddMusicTrimPreviewDialog(
+                    videoFile = currentPick,
+                    audioFile = chosenAudio,
+                    mediaToolsEngine = mediaToolsEngine,
+                    onChangeAudio = { waitingForSecondAudioPick = true },
+                    onApply = { aStartMs, aEndMs ->
+                        onRunAddMusicToVideo(currentPick, chosenAudio, aStartMs, aEndMs)
+                        resetActiveTool()
                     },
-                    confirmButton = {
-                        Button(onClick = {
-                            onRunAddMusicToVideo(currentPick, chosenAudio)
-                            resetActiveTool()
-                        }) { Text("Apply Music") }
+                    onDismiss = { resetActiveTool() }
+                )
+            }
+            tool == MediaStudioTool.SET_RINGTONE && currentPick != null -> {
+                RingtoneTrimPreviewDialog(
+                    audioFile = currentPick,
+                    mediaToolsEngine = mediaToolsEngine,
+                    onApply = { rStartMs, rEndMs ->
+                        onRunSetRingtone(currentPick, rStartMs, rEndMs)
+                        resetActiveTool()
                     },
-                    dismissButton = {
-                        TextButton(onClick = { resetActiveTool() }) { Text("Cancel") }
-                    }
+                    onDismiss = { resetActiveTool() }
                 )
             }
             currentPick == null -> {
@@ -639,10 +615,6 @@ fun MediaStudioHubScreen(
                     onConfirmSelection = { chosen ->
                         val picked = chosen.firstOrNull() ?: return@FullscreenMediaPickerModal
                         when (tool) {
-                            MediaStudioTool.SET_RINGTONE -> {
-                                onRunSetRingtone(picked)
-                                resetActiveTool()
-                            }
                             MediaStudioTool.ADD_MUSIC -> {
                                 pickedSingleFile = picked
                                 waitingForSecondAudioPick = true
@@ -878,22 +850,182 @@ private fun StudioStatusCard(
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             } else if (studioState.latestOutput != null) {
+                val outCtx = LocalContext.current
+                val isGifOut = studioState.latestOutput.extension.equals("gif", ignoreCase = true)
                 Text(
                     text = studioState.lastSummary ?: "Completed: ${studioState.latestOutput.name}",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
+                if (isGifOut) {
+                    Text(
+                        text = "Tip: Tap \"Keyboard / Share\" to send to WhatsApp or copy link for Gboard.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onPreviewOutput(studioState.latestOutput) }) {
                         Text("Open")
                     }
-                    OutlinedButton(onClick = { onShareFile(studioState.latestOutput) }) {
-                        Text("Share")
+                    OutlinedButton(onClick = {
+                        if (isGifOut) {
+                            FileUtils.shareGifForKeyboard(outCtx, studioState.latestOutput)
+                        } else {
+                            onShareFile(studioState.latestOutput)
+                        }
+                    }) {
+                        Text(if (isGifOut) "Keyboard / Share" else "Share")
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun AddMusicTrimPreviewDialog(
+    videoFile: ManagedFile,
+    audioFile: ManagedFile,
+    mediaToolsEngine: MediaToolsEngine,
+    onChangeAudio: () -> Unit,
+    onApply: (Long, Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var audioTotalMs by remember(audioFile.id) { mutableLongStateOf(30_000L) }
+    var startMs by remember(audioFile.id) { mutableLongStateOf(0L) }
+    var endMs by remember(audioFile.id) { mutableLongStateOf(30_000L) }
+    var msTargetIsStart by remember(audioFile.id) { mutableStateOf(true) }
+
+    LaunchedEffect(audioFile.id) {
+        val info = withContext(Dispatchers.IO) { mediaToolsEngine.probeMedia(audioFile) }
+        val dur = info.durationMs.coerceAtLeast(1000L)
+        audioTotalMs = dur
+        endMs = dur
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Music & Trim Audio") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                StudioVideoPreviewPane(
+                    file = videoFile,
+                    badgeText = "Video · ${FileUtils.formatFileSize(videoFile.sizeBytes)}"
+                )
+                StudioAudioPreviewPane(
+                    file = audioFile,
+                    badgeText = "${formatPreciseTime(startMs)} → ${formatPreciseTime(endMs)}"
+                )
+                Text(
+                    text = "Trim music window (${formatPreciseTime(endMs - startMs)})",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                RangeSlider(
+                    value = startMs.toFloat()..endMs.toFloat(),
+                    onValueChange = { next ->
+                        val s = next.start.toLong().coerceIn(0L, audioTotalMs - 500L)
+                        val e = next.endInclusive.toLong().coerceIn(s + 500L, audioTotalMs)
+                        startMs = s
+                        endMs = e
+                    },
+                    valueRange = 0f..audioTotalMs.toFloat().coerceAtLeast(1000f)
+                )
+                MillisecondFineControls(
+                    isStartSelected = msTargetIsStart,
+                    activeTimeMs = if (msTargetIsStart) startMs else endMs,
+                    onSelectStart = { msTargetIsStart = it },
+                    onAdjustMs = { delta ->
+                        if (msTargetIsStart) {
+                            startMs = (startMs + delta).coerceIn(0L, endMs - 500L)
+                        } else {
+                            endMs = (endMs + delta).coerceIn(startMs + 500L, audioTotalMs)
+                        }
+                    }
+                )
+                TextButton(onClick = onChangeAudio) {
+                    Text("Change Music Track")
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(startMs, endMs) }) { Text("Apply Music") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun RingtoneTrimPreviewDialog(
+    audioFile: ManagedFile,
+    mediaToolsEngine: MediaToolsEngine,
+    onApply: (Long, Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var totalMs by remember(audioFile.id) { mutableLongStateOf(30_000L) }
+    var startMs by remember(audioFile.id) { mutableLongStateOf(0L) }
+    var endMs by remember(audioFile.id) { mutableLongStateOf(30_000L) }
+    var msTargetIsStart by remember(audioFile.id) { mutableStateOf(true) }
+
+    LaunchedEffect(audioFile.id) {
+        val info = withContext(Dispatchers.IO) { mediaToolsEngine.probeMedia(audioFile) }
+        val dur = info.durationMs.coerceAtLeast(1000L)
+        totalMs = dur
+        endMs = dur.coerceAtMost(35_000L)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Preview & Trim Ringtone") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                StudioAudioPreviewPane(
+                    file = audioFile,
+                    badgeText = "Start: ${formatPreciseTime(startMs)}"
+                )
+                Text(
+                    text = "Ringtone clip: ${formatPreciseTime(startMs)} → ${formatPreciseTime(endMs)}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                RangeSlider(
+                    value = startMs.toFloat()..endMs.toFloat(),
+                    onValueChange = { next ->
+                        val s = next.start.toLong().coerceIn(0L, totalMs - 500L)
+                        val e = next.endInclusive.toLong().coerceIn(s + 500L, totalMs)
+                        startMs = s
+                        endMs = e
+                    },
+                    valueRange = 0f..totalMs.toFloat().coerceAtLeast(1000f)
+                )
+                MillisecondFineControls(
+                    isStartSelected = msTargetIsStart,
+                    activeTimeMs = if (msTargetIsStart) startMs else endMs,
+                    onSelectStart = { msTargetIsStart = it },
+                    onAdjustMs = { delta ->
+                        if (msTargetIsStart) {
+                            startMs = (startMs + delta).coerceIn(0L, endMs - 500L)
+                        } else {
+                            endMs = (endMs + delta).coerceIn(startMs + 500L, totalMs)
+                        }
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(startMs, endMs) }) { Text("Set Ringtone") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

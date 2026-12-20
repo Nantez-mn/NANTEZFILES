@@ -123,6 +123,7 @@ import com.example.ui.screens.EditorKind
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.FilePreviewScreen
 import com.example.ui.screens.FilesHomeScreen
+import com.example.ui.screens.ImageEditorModal
 import com.example.ui.screens.MediaStudioHubScreen
 import com.example.ui.screens.SafeFolderScreen
 import com.example.ui.screens.TrashScreen
@@ -171,6 +172,7 @@ fun VioletFilesApp(
     var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
     var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
+    var imageEditTarget by remember { mutableStateOf<ManagedFile?>(null) }
     var externalOpenedFile by remember { mutableStateOf<ManagedFile?>(null) }
     var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
     var promptedRuntimeMedia by rememberSaveable { mutableStateOf(false) }
@@ -714,7 +716,13 @@ fun VioletFilesApp(
                             onManualRescan = { viewModel.performManualScan() },
                             onRequestAllFilesAccess = ::requestAllFilesAccess,
                             onOpenRecentAll = { navController.navigate("browser/RECENT") },
-                            onOpenCategory = { cat -> navController.navigate("browser/${cat.name}") },
+                            onOpenCategory = { cat ->
+                                if (cat == FileCategory.ARCHIVES) {
+                                    navigateToConverter(null)
+                                } else {
+                                    navController.navigate("browser/${cat.name}")
+                                }
+                            },
                             onOpenStarred = { navController.navigate("browser/STARRED") },
                             onOpenSafeFolder = { navController.navigate("browser/INTERNAL") },
                             onOpenInternalStorage = { navController.navigate("browser/INTERNAL") },
@@ -748,7 +756,8 @@ fun VioletFilesApp(
                             onCopyTo = { file -> pendingTransferDialog = listOf(file) to true },
                             onMoveTo = { file -> pendingTransferDialog = listOf(file) to false },
                             onBatchCopyTo = { files -> pendingTransferDialog = files to true },
-                            onBatchMoveTo = { files -> pendingTransferDialog = files to false }
+                            onBatchMoveTo = { files -> pendingTransferDialog = files to false },
+                            onEditImage = { file -> imageEditTarget = file }
                         )
                     }
 
@@ -819,7 +828,8 @@ fun VioletFilesApp(
                                 browserScope is BrowserScope.Category &&
                                     (browserScope.category == FileCategory.VIDEOS || browserScope.category == FileCategory.IMAGES)
                             ),
-                            onGridModeChange = { isGrid -> viewModel.setPersistedGridMode(key, isGrid) }
+                            onGridModeChange = { isGrid -> viewModel.setPersistedGridMode(key, isGrid) },
+                            onEditImage = { file -> imageEditTarget = file }
                         )
                     }
 
@@ -906,7 +916,8 @@ fun VioletFilesApp(
                             onPreviewOutput = ::navigateToPreview,
                             onOpenExternal = ::openExternal,
                             onExportDownloads = viewModel::exportToDownloads,
-                            onShareFile = ::shareFile
+                            onShareFile = ::shareFile,
+                            onOpenConvertedFiles = { navController.navigate("browser/ARCHIVES") }
                         )
                     }
 
@@ -1044,17 +1055,15 @@ fun VioletFilesApp(
                                 onShare = ::shareFile,
                                 onOpenExternal = ::openExternal,
                                 onDeleteAndExit = { f ->
-                                    val remaining = playlist.filter { it.id != f.id }
-                                    val idx = playlist.indexOfFirst { it.id == f.id }
-                                    val nextSibling = when {
-                                        remaining.isEmpty() -> null
-                                        idx >= 0 -> playlist.getOrNull(idx + 1)?.takeIf { it.id != f.id }
-                                            ?: playlist.getOrNull(idx - 1)?.takeIf { it.id != f.id }
-                                            ?: remaining.firstOrNull()
-                                        else -> remaining.firstOrNull()
+                                    val nextSibling = pickSiblingAfterDelete(playlist, f.id)
+                                    // Detach audio/video controller if deleting the currently active track.
+                                    if (audioState.currentFile?.id == f.id) {
+                                        if (nextSibling != null && (MediaFormats.isVideo(nextSibling) || MediaFormats.isAudio(nextSibling))) {
+                                            previewTargetId = nextSibling.id
+                                        } else {
+                                            AudioPlaybackController.stopAndDismiss()
+                                        }
                                     }
-                                    // Navigate away or switch sibling BEFORE triggering async delete so
-                                    // players and Coil detach cleanly from the file being removed.
                                     if (nextSibling != null) {
                                         previewTargetId = nextSibling.id
                                     } else {
@@ -1064,7 +1073,8 @@ fun VioletFilesApp(
                                     viewModel.deleteFiles(listOf(f))
                                 },
                                 onCopyTo = { f -> pendingTransferDialog = listOf(f) to true },
-                                onMoveTo = { f -> pendingTransferDialog = listOf(f) to false }
+                                onMoveTo = { f -> pendingTransferDialog = listOf(f) to false },
+                                onEditImage = { f -> imageEditTarget = f }
                             )
                         }
                     }
@@ -1110,6 +1120,44 @@ fun VioletFilesApp(
                 onDismiss = { pendingTransferDialog = null }
             )
         }
+
+        imageEditTarget?.let { targetImg ->
+            ImageEditorModal(
+                file = targetImg,
+                onSave = { f, b, c, s, blur, filter, crop, rot, fh, fv ->
+                    viewModel.runSaveEditedImage(
+                        file = f,
+                        brightness = b,
+                        contrast = c,
+                        saturation = s,
+                        blurLevel = blur,
+                        filterPreset = filter,
+                        cropAspectRatio = crop,
+                        rotationDegrees = rot,
+                        flipH = fh,
+                        flipV = fv,
+                        onDone = { imageEditTarget = null }
+                    )
+                },
+                onDismiss = { imageEditTarget = null }
+            )
+        }
+    }
+}
+
+internal fun pickSiblingAfterDelete(
+    playlist: List<ManagedFile>,
+    deletedId: String
+): ManagedFile? {
+    val remaining = playlist.filter { it.id != deletedId }
+    if (remaining.isEmpty()) return null
+    val idx = playlist.indexOfFirst { it.id == deletedId }
+    return if (idx >= 0) {
+        playlist.getOrNull(idx - 1)?.takeIf { it.id != deletedId }
+            ?: playlist.getOrNull(idx + 1)?.takeIf { it.id != deletedId }
+            ?: remaining.firstOrNull()
+    } else {
+        remaining.firstOrNull()
     }
 }
 

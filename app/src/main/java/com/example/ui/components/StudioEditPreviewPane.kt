@@ -114,8 +114,13 @@ fun StudioVideoPreviewPane(
         isLoadingFrame = false
     }
 
-    val colorFilter = remember(filterPreset, adjustBrightness, adjustContrast, adjustSaturation) {
-        when {
+    var showBefore by remember(file.id) { mutableStateOf(false) }
+    val hasVisualEffect = blurStrength != null || filterPreset != null || flipRotateOption != null ||
+        cropAspectRatio != null || adjustBrightness != 0f || adjustContrast != 1f || adjustSaturation != 1f
+
+    val colorFilter = remember(filterPreset, adjustBrightness, adjustContrast, adjustSaturation, showBefore) {
+        if (showBefore) null
+        else when {
             filterPreset != null -> ColorFilter.colorMatrix(composeColorMatrixForPreset(filterPreset))
             adjustBrightness != 0f || adjustContrast != 1f || adjustSaturation != 1f ->
                 ColorFilter.colorMatrix(composeAdjustMatrix(adjustBrightness, adjustContrast, adjustSaturation))
@@ -123,16 +128,16 @@ fun StudioVideoPreviewPane(
         }
     }
 
-    val blurDp = when (blurStrength) {
+    val blurDp = if (showBefore) 0.dp else when (blurStrength) {
         BlurStrength.LIGHT -> 3.dp
         BlurStrength.MEDIUM -> 7.dp
         BlurStrength.STRONG -> 13.dp
         null -> 0.dp
     }
 
-    val rotDeg = flipRotateOption?.degrees ?: 0f
-    val flipX = if (flipRotateOption?.flipH == true) -1f else 1f
-    val flipY = if (flipRotateOption?.flipV == true) -1f else 1f
+    val rotDeg = if (showBefore) 0f else (flipRotateOption?.degrees ?: 0f)
+    val flipX = if (!showBefore && flipRotateOption?.flipH == true) -1f else 1f
+    val flipY = if (!showBefore && flipRotateOption?.flipV == true) -1f else 1f
 
     Box(
         modifier = modifier
@@ -235,7 +240,7 @@ fun StudioVideoPreviewPane(
             }
 
             // Target crop aspect frame overlay
-            if (cropAspectRatio != null && cropAspectRatio > 0.05f) {
+            if (!showBefore && cropAspectRatio != null && cropAspectRatio > 0.05f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val containerAspect = size.width / size.height.coerceAtLeast(1f)
                     val (boxW, boxH) = if (containerAspect > cropAspectRatio) {
@@ -288,11 +293,32 @@ fun StudioVideoPreviewPane(
                     .padding(8.dp)
             ) {
                 Text(
-                    text = badgeText,
+                    text = if (showBefore && hasVisualEffect) "Before (Original)" else badgeText,
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        if (hasVisualEffect && !isPlayingVideo) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (showBefore) MaterialTheme.colorScheme.secondary else Color(0xCC281B47),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { showBefore = !showBefore }
+                    .testTag("studio_preview_before_after_toggle")
+            ) {
+                Text(
+                    text = if (showBefore) "Before · Tap for After" else "Before / After",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
         }

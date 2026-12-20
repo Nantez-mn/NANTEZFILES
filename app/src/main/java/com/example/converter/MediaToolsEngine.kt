@@ -728,21 +728,239 @@ class MediaToolsEngine(
         }
     }
 
-    suspend fun setAsRingtone(source: ManagedFile): Result<RingtoneOutcome> = withContext(Dispatchers.IO) {
+    /**
+     * Full RAM-safe image editor export supporting crop aspect ratio, rotation/flip,
+     * filter presets (NONE, GRAYSCALE, DARK, WARM, COOL, VINTAGE, VIVID, CONTRAST),
+     * brightness/contrast/saturation, and fast box blur.
+     */
+    suspend fun saveEditedImage(
+        source: ManagedFile,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        saturation: Float = 1f,
+        blurLevel: Int = 0,
+        filterPreset: String = "NONE",
+        cropAspectRatio: Float? = null,
+        rotationDegrees: Float = 0f,
+        flipH: Boolean = false,
+        flipV: Boolean = false
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val local = fileRepository.resolveLocalTempCopy(source)
+            val base = source.name.substringBeforeLast('.', source.name)
+            val outFile = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "${base}_edited.jpg")
+            val decoded = decodeBoundedBitmap(local, 1920) ?: error("Unable to decode image")
+            var working = decoded
+            try {
+                // 1. Rotate / flip if requested
+                val normRot = ((rotationDegrees % 360f) + 360f) % 360f
+                if (normRot != 0f || flipH || flipV) {
+                    val mat = android.graphics.Matrix().apply {
+                        if (normRot != 0f) postRotate(normRot)
+                        if (flipH || flipV) {
+                            postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+                        }
+                    }
+                    val transformed = Bitmap.createBitmap(working, 0, 0, working.width, working.height, mat, true)
+                    if (transformed !== working) {
+                        working.recycle()
+                        working = transformed
+                    }
+                }
+
+                // 2. Center crop to target aspect ratio if requested
+                if (cropAspectRatio != null && cropAspectRatio > 0.1f) {
+                    val curAspect = working.width.toFloat() / working.height.coerceAtLeast(1).toFloat()
+                    val (cw, ch) = if (curAspect > cropAspectRatio) {
+                        ((working.height * cropAspectRatio).toInt().coerceIn(1, working.width)) to working.height
+                    } else {
+                        working.width to ((working.width / cropAspectRatio).toInt().coerceIn(1, working.height))
+                    }
+                    val cx = ((working.width - cw) / 2).coerceAtLeast(0)
+                    val cy = ((working.height - ch) / 2).coerceAtLeast(0)
+                    if (cw < working.width || ch < working.height) {
+                        val cropped = Bitmap.createBitmap(working, cx, cy, cw, ch)
+                        if (cropped !== working) {
+                            working.recycle()
+                            working = cropped
+                        }
+                    }
+                }
+
+                // 3. Apply color matrix (preset + adjust sliders)
+                val outBmp = Bitmap.createBitmap(working.width, working.height, Bitmap.Config.ARGB_8888)
+                try {
+                    val matrix = buildImageEditColorMatrix(brightness, contrast, saturation, filterPreset)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(matrix)
+                    }
+                    Canvas(outBmp).drawBitmap(working, 0f, 0f, paint)
+                    working.recycle()
+                    working = outBmp
+                } catch (t: Throwable) {
+                    if (!outBmp.isRecycled) outBmp.recycle()
+                    throw t
+                }
+
+                // 4. Optional lightweight downscale-upscale blur (RAM-safe and instant)
+                if (blurLevel > 0) {
+                    val factor = (blurLevel.coerceIn(1, 10) * 1.8f).coerceAtLeast(2f)
+                    val bw = (working.width / factor).toInt().coerceAtLeast(16)
+                    val bh = (working.height / factor).toInt().coerceAtLeast(16)
+                    val small = Bitmap.createScaledBitmap(working, bw, bh, true)
+                    val blurred = Bitmap.createScaledBitmap(small, working.width, working.height, true)
+                    if (small !== blurred && !small.isRecycled) small.recycle()
+                    if (blurred !== working) {
+                        working.recycle()
+                        working = blurred
+                    }
+                }
+
+                outFile.outputStream().use { working.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                outFile
+            } finally {
+                if (!working.isRecycled) working.recycle()
+            }
+        }
+    }
+
+    private fun buildImageEditColorMatrix(
+        brightness: Float,
+        contrast: Float,
+        saturation: Float,
+        preset: String
+    ): ColorMatrix {
+        val result = ColorMatrix()
+        when (preset.uppercase()) {
+            "GRAYSCALE", "GREY" -> result.setSaturation(0f)
+            "DARK" -> {
+                result.set(
+                    floatArrayOf(
+                        0.72f, 0f, 0f, 0f, -24f,
+                        0f, 0.72f, 0f, 0f, -24f,
+                        0f, 0f, 0.78f, 0f, -18f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+            "WARM" -> {
+                result.set(
+                    floatArrayOf(
+                        1.14f, 0f, 0f, 0f, 10f,
+                        0f, 1.02f, 0f, 0f, 4f,
+                        0f, 0f, 0.86f, 0f, -8f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+            "COOL" -> {
+                result.set(
+                    floatArrayOf(
+                        0.90f, 0f, 0f, 0f, -6f,
+                        0f, 1.02f, 0f, 0f, 2f,
+                        0f, 0f, 1.18f, 0f, 12f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+            "VINTAGE" -> {
+                result.set(
+                    floatArrayOf(
+                        0.393f, 0.769f, 0.189f, 0f, 0f,
+                        0.349f, 0.686f, 0.168f, 0f, 0f,
+                        0.272f, 0.534f, 0.131f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+            "VIVID" -> {
+                result.setSaturation(1.45f)
+            }
+            "CONTRAST" -> {
+                val c = 1.38f
+                val t = (-0.5f * c + 0.5f) * 255f
+                result.set(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, c, 0f, t,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            }
+        }
+        val satM = ColorMatrix().apply { setSaturation(saturation.coerceIn(0f, 2.5f)) }
+        result.postConcat(satM)
+        val c = contrast.coerceIn(0.4f, 2.2f)
+        val t = (-0.5f * c + 0.5f) * 255f + (brightness.coerceIn(-0.6f, 0.6f) * 255f)
+        val bcM = ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, t,
+                0f, c, 0f, 0f, t,
+                0f, 0f, c, 0f, t,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        result.postConcat(bcM)
+        return result
+    }
+
+    suspend fun setAsRingtone(
+        source: ManagedFile,
+        startMs: Long = 0L,
+        endMs: Long = Long.MAX_VALUE
+    ): Result<RingtoneOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) {
                 return@runCatching RingtoneOutcome.NEEDS_WRITE_SETTINGS
             }
-            val local = fileRepository.resolveLocalTempCopy(source)
+            val meta = probeMedia(source)
+            val safeStart = startMs.coerceIn(0L, (meta.durationMs - 500L).coerceAtLeast(0L))
+            val safeEnd = if (endMs == Long.MAX_VALUE) meta.durationMs else endMs.coerceIn(safeStart + 500L, meta.durationMs)
+            val needsTrim = safeStart > 200L || (meta.durationMs > 1000L && safeEnd < meta.durationMs - 300L)
+
+            val localToRegister: File
+            val displayName: String
+            val mimeToUse: String
+            val useExistingContentUri: Boolean
+
+            if (needsTrim) {
+                val base = source.name.substringBeforeLast('.', source.name)
+                val outClip = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "${base}_ringtone.m4a")
+                val srcLocal = fileRepository.resolveLocalTempCopy(source)
+                transcodeAudioToAac(
+                    srcFile = srcLocal,
+                    outFile = outClip,
+                    asAdtsAac = false,
+                    bitrateBps = 192_000,
+                    startUs = safeStart * 1000L,
+                    endUs = safeEnd * 1000L,
+                    trimMode = TrimRegionMode.TRIM_SIDES,
+                    speed = 1f,
+                    fadeInSec = 0.25f,
+                    volumeBoost = 1f,
+                    onProgress = { _, _ -> }
+                )
+                localToRegister = outClip
+                displayName = outClip.name
+                mimeToUse = "audio/mp4"
+                useExistingContentUri = false
+            } else {
+                localToRegister = fileRepository.resolveLocalTempCopy(source)
+                displayName = source.name
+                mimeToUse = source.mimeType.ifBlank { "audio/mpeg" }
+                useExistingContentUri = source.mediaContentUri.startsWith("content://")
+            }
+
             val resolver = context.contentResolver
             val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, source.name)
-                put(MediaStore.MediaColumns.TITLE, source.name.substringBeforeLast('.'))
-                put(MediaStore.MediaColumns.MIME_TYPE, source.mimeType.ifBlank { "audio/mpeg" })
+                put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                put(MediaStore.MediaColumns.TITLE, displayName.substringBeforeLast('.'))
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeToUse)
                 put(MediaStore.Audio.Media.IS_RINGTONE, true)
                 put(MediaStore.Audio.Media.IS_MUSIC, false)
             }
-            val uri: Uri = if (source.mediaContentUri.startsWith("content://")) {
+            val uri: Uri = if (useExistingContentUri) {
                 val existing = Uri.parse(source.mediaContentUri)
                 runCatching { resolver.update(existing, values, null, null) }
                 existing
@@ -750,7 +968,7 @@ class MediaToolsEngine(
                 val inserted = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                     ?: error("Could not register audio in MediaStore")
                 resolver.openOutputStream(inserted)?.use { out ->
-                    local.inputStream().use { it.copyTo(out) }
+                    localToRegister.inputStream().use { it.copyTo(out) }
                 }
                 inserted
             }

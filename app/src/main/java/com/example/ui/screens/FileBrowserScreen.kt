@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -169,9 +170,11 @@ fun FileBrowserScreen(
     onMoveFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> },
     onCopyFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> },
     initialIsGrid: Boolean? = null,
-    onGridModeChange: (Boolean) -> Unit = {}
+    onGridModeChange: (Boolean) -> Unit = {},
+    onEditImage: (ManagedFile) -> Unit = {}
 ) {
-    var currentRelDir by remember(scope) { mutableStateOf("") }
+    val scopeKeyTag = scope.toString()
+    var currentRelDir by rememberSaveable(scopeKeyTag) { mutableStateOf("") }
     var dirRefreshTick by remember { mutableIntStateOf(0) }
     var showSortMenu by remember { mutableStateOf(false) }
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
@@ -182,15 +185,15 @@ fun FileBrowserScreen(
     var pendingBatchPlaylistTracks by remember { mutableStateOf<List<ManagedFile>?>(null) }
 
     // Inline Search + Grid vs Align + Video Category Chips + Audio Playlists
-    var browserQuery by remember(scope) { mutableStateOf("") }
+    var browserQuery by rememberSaveable(scopeKeyTag) { mutableStateOf("") }
     val defaultGrid = scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES)
     var isGridView by remember(scope) { mutableStateOf(initialIsGrid ?: defaultGrid) }
     val isAudioCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.AUDIO
     val isVideoCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.VIDEOS
     val isImageCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.IMAGES
-    var selectedFolderCategory by remember(scope) { mutableStateOf("All") }
-    var audioSectionTab by remember(scope) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
-    var openedPlaylistId by remember(scope) { mutableStateOf<String?>(null) }
+    var selectedFolderCategory by rememberSaveable(scopeKeyTag) { mutableStateOf("All") }
+    var audioSectionTab by rememberSaveable(scopeKeyTag) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
+    var openedPlaylistId by rememberSaveable(scopeKeyTag) { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var renamePlaylistTarget by remember { mutableStateOf<AudioPlaylist?>(null) }
     var addToPlaylistTargetFile by remember { mutableStateOf<ManagedFile?>(null) }
@@ -958,6 +961,7 @@ fun FileBrowserScreen(
                                 onCopyTo = { pendingTransferFolderFiles = listOf(file) to true },
                                 onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
                                 onFileInfo = { infoTargetFile = file },
+                                onEditImage = { onEditImage(file) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1004,7 +1008,8 @@ fun FileBrowserScreen(
                         onAddToPlaylist = if (MediaFormats.isAudio(file)) { { addToPlaylistTargetFile = file } } else null,
                         onCopyTo = { pendingTransferFolderFiles = listOf(file) to true },
                         onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
-                        onFileInfo = { infoTargetFile = file }
+                        onFileInfo = { infoTargetFile = file },
+                        onEditImage = { onEditImage(file) }
                     )
                 }
             }
@@ -1351,6 +1356,7 @@ private fun BrowserGridFileCard(
     onCopyTo: (() -> Unit)? = null,
     onMoveTo: (() -> Unit)? = null,
     onFileInfo: (() -> Unit)? = null,
+    onEditImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1444,7 +1450,8 @@ private fun BrowserGridFileCard(
                         onAddToPlaylist = onAddToPlaylist,
                         onCopyTo = onCopyTo,
                         onMoveTo = onMoveTo,
-                        onFileInfo = onFileInfo
+                        onFileInfo = onFileInfo,
+                        onEditImage = onEditImage
                     )
                 }
             }

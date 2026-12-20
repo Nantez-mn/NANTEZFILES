@@ -353,6 +353,7 @@ class VioletFilesConverterTest {
     @Test
     fun `sorting options, playback cycle modes, auto rescan interval, and studio presets behave as expected`() {
         val sortOptions = com.example.model.SortOption.entries
+        assertTrue(sortOptions.contains(com.example.model.SortOption.DATE_ASC))
         assertTrue(sortOptions.contains(com.example.model.SortOption.NAME_DESC))
         assertTrue(sortOptions.contains(com.example.model.SortOption.SIZE_ASC))
         assertTrue(sortOptions.contains(com.example.model.SortOption.RANDOM))
@@ -367,7 +368,7 @@ class VioletFilesConverterTest {
         mode = mode.next()
         assertEquals(com.example.media.PlaybackPlayMode.OFF, mode)
 
-        assertEquals(15L * 60L * 1000L, FileRepository.AUTO_RESCAN_INTERVAL_MS)
+        assertEquals(60L * 60L * 1000L, FileRepository.AUTO_RESCAN_INTERVAL_MS)
         val now = 2_000_000L
         assertTrue(FileRepository.shouldAutoScanOnLaunch(0, true, now - 1000L, now))
         assertTrue(FileRepository.shouldAutoScanOnLaunch(50, false, now - 1000L, now))
@@ -490,6 +491,14 @@ class VioletFilesConverterTest {
 
         val dateSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f2, f3), state.sortForScope("AUDIO"), 42L)
         assertEquals(listOf("c.mp4", "b.mp4", "a.mp4"), dateSorted.map { it.name })
+
+        val oldestSorted = com.example.ui.FilesViewModel.sortFiles(listOf(f1, f2, f3), com.example.model.SortOption.DATE_ASC, 42L)
+        assertEquals(listOf("a.mp4", "b.mp4", "c.mp4"), oldestSorted.map { it.name })
+
+        // Delete neighbor picks previous when available, else next, else null
+        assertEquals(f1.id, com.example.ui.pickSiblingAfterDelete(listOf(f1, f2, f3), f2.id)?.id)
+        assertEquals(f2.id, com.example.ui.pickSiblingAfterDelete(listOf(f1, f2, f3), f1.id)?.id)
+        assertEquals(null, com.example.ui.pickSiblingAfterDelete(listOf(f1), f1.id))
     }
 
     @Test

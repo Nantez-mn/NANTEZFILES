@@ -234,6 +234,29 @@ object FileUtils {
         context.startActivity(chooser)
     }
 
+    /**
+     * Shares a GIF with explicit image/gif MIME type and also copies its content URI
+     * to the clipboard so users can easily paste/attach it in WhatsApp, Telegram, or Gboard.
+     */
+    fun shareGifForKeyboard(context: Context, file: ManagedFile): Result<Unit> = runCatching {
+        val uri = resolveSharableUri(context, file)
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, file.name, uri))
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/gif"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Send GIF or Save to Keyboard").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
     fun resolveManagedFileFromUri(
         context: Context,
         uri: Uri,

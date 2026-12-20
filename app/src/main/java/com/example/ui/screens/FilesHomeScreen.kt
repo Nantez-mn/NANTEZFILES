@@ -142,7 +142,8 @@ fun FilesHomeScreen(
     onCopyTo: (ManagedFile) -> Unit = {},
     onMoveTo: (ManagedFile) -> Unit = {},
     onBatchCopyTo: (List<ManagedFile>) -> Unit = {},
-    onBatchMoveTo: (List<ManagedFile>) -> Unit = {}
+    onBatchMoveTo: (List<ManagedFile>) -> Unit = {},
+    onEditImage: (ManagedFile) -> Unit = {}
 ) {
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
@@ -337,7 +338,8 @@ fun FilesHomeScreen(
                                 onDelete = { pendingDeleteList = listOf(file) },
                                 onCopyTo = { onCopyTo(file) },
                                 onMoveTo = { onMoveTo(file) },
-                                onFileInfo = { infoTargetFile = file }
+                                onFileInfo = { infoTargetFile = file },
+                                onEditImage = { onEditImage(file) }
                             )
                         }
                     }
@@ -456,7 +458,8 @@ fun FilesHomeScreen(
                                             onDelete = { pendingDeleteList = listOf(file) },
                                             onCopyTo = { onCopyTo(file) },
                                             onMoveTo = { onMoveTo(file) },
-                                            onFileInfo = { infoTargetFile = file }
+                                            onFileInfo = { infoTargetFile = file },
+                                            onEditImage = { onEditImage(file) }
                                         )
                                     }
                                 }
@@ -478,7 +481,7 @@ fun FilesHomeScreen(
                                 Triple(FileCategory.VIDEOS, Icons.Rounded.VideoLibrary, "Videos"),
                                 Triple(FileCategory.AUDIO, Icons.Rounded.AudioFile, "Audio"),
                                 Triple(FileCategory.DOCUMENTS, Icons.Rounded.Description, "Documents"),
-                                Triple(FileCategory.ARCHIVES, Icons.Rounded.FolderZip, "Converted & ZIPs")
+                                Triple(FileCategory.ARCHIVES, Icons.Rounded.SwapHoriz, "File Converter")
                             )
                             catItems.chunked(2).forEach { pair ->
                                 Row(
@@ -840,7 +843,8 @@ private fun RecentFileCard(
     onDelete: () -> Unit,
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
-    onFileInfo: () -> Unit
+    onFileInfo: () -> Unit,
+    onEditImage: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -907,7 +911,8 @@ private fun RecentFileCard(
                     onDelete = onDelete,
                     onCopyTo = onCopyTo,
                     onMoveTo = onMoveTo,
-                    onFileInfo = onFileInfo
+                    onFileInfo = onFileInfo,
+                    onEditImage = onEditImage
                 )
             }
 

@@ -411,6 +411,8 @@ class VideoEffectsEngine(
     suspend fun addMusicToVideo(
         videoSource: ManagedFile,
         audioSource: ManagedFile,
+        audioStartMs: Long = 0L,
+        audioEndMs: Long = Long.MAX_VALUE,
         onProgress: (Float, String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -484,17 +486,33 @@ class VideoEffectsEngine(
                         muxer.writeSampleData(outV, buf, info)
                         vEx.advance()
                     }
+                    val startUs = (audioStartMs.coerceAtLeast(0L)) * 1000L
+                    val userEndUs = if (audioEndMs == Long.MAX_VALUE) Long.MAX_VALUE else (audioEndMs.coerceAtLeast(audioStartMs + 500L)) * 1000L
                     val capUs = if (videoDurUs > 0L) videoDurUs else maxVPts
+                    val maxSourceAudioUs = if (userEndUs == Long.MAX_VALUE) {
+                        if (capUs > 0L) startUs + capUs else Long.MAX_VALUE
+                    } else {
+                        minOf(userEndUs, if (capUs > 0L) startUs + capUs else userEndUs)
+                    }
+                    if (startUs > 0L) {
+                        runCatching { aEx.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC) }
+                    }
                     onProgress(0.6f, "Adding music track…")
                     while (true) {
                         buf.clear()
                         val sz = aEx.readSampleData(buf, 0)
                         if (sz < 0) break
-                        val pts = aEx.sampleTime.coerceAtLeast(0L)
-                        if (capUs > 0L && pts > capUs) break
+                        val rawPts = aEx.sampleTime.coerceAtLeast(0L)
+                        if (rawPts < startUs) {
+                            aEx.advance()
+                            continue
+                        }
+                        if (maxSourceAudioUs != Long.MAX_VALUE && rawPts > maxSourceAudioUs) break
+                        val outPts = (rawPts - startUs).coerceAtLeast(0L)
+                        if (capUs > 0L && outPts > capUs) break
                         info.offset = 0
                         info.size = sz
-                        info.presentationTimeUs = pts
+                        info.presentationTimeUs = outPts
                         info.flags = aEx.sampleFlags
                         muxer.writeSampleData(directAudioAdd, buf, info)
                         aEx.advance()
@@ -506,7 +524,11 @@ class VideoEffectsEngine(
                     val tempAudio = File(fileRepository.convertedDir, "${base}_tmp_aac.m4a")
                     try {
                         onProgress(0.25f, "Preparing audio track…")
-                        transcodeAudioFileToM4a(audioLocal, tempAudio, videoDurUs.takeIf { it > 0L } ?: 180_000_000L)
+                        val startUs = audioStartMs.coerceAtLeast(0L) * 1000L
+                        val vCapUs = videoDurUs.takeIf { it > 0L } ?: 180_000_000L
+                        val userEndUs = if (audioEndMs == Long.MAX_VALUE) startUs + vCapUs else (audioEndMs.coerceAtLeast(audioStartMs + 500L)) * 1000L
+                        val effectiveEndUs = minOf(userEndUs, startUs + vCapUs)
+                        transcodeAudioFileToM4a(audioLocal, tempAudio, startUs = startUs, maxDurUs = effectiveEndUs)
                         val a2 = MediaExtractor()
                         try {
                             a2.setDataSource(tempAudio.absolutePath)
@@ -569,7 +591,7 @@ class VideoEffectsEngine(
         }
     }
 
-    private fun transcodeAudioFileToM4a(src: File, out: File, maxDurUs: Long) {
+    private fun transcodeAudioFileToM4a(src: File, out: File, startUs: Long = 0L, maxDurUs: Long) {
         val ex = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
@@ -589,6 +611,9 @@ class VideoEffectsEngine(
             require(aIdx >= 0 && inFmt != null) { "No audio stream found" }
             val mime = inFmt.getString(MediaFormat.KEY_MIME)!!
             ex.selectTrack(aIdx)
+            if (startUs > 0L) {
+                runCatching { ex.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC) }
+            }
 
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(inFmt, null, null, 0)

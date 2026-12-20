@@ -126,6 +126,7 @@ fun ManagedFileRow(
     onCopyTo: (() -> Unit)? = null,
     onMoveTo: (() -> Unit)? = null,
     onFileInfo: (() -> Unit)? = null,
+    onEditImage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -266,7 +267,8 @@ fun ManagedFileRow(
                         onAddToPlaylist = onAddToPlaylist,
                         onCopyTo = onCopyTo,
                         onMoveTo = onMoveTo,
-                        onFileInfo = onFileInfo
+                        onFileInfo = onFileInfo,
+                        onEditImage = onEditImage
                     )
                 }
             }
@@ -343,9 +345,11 @@ fun FileOverflowMenu(
     onAddToPlaylist: (() -> Unit)? = null,
     onCopyTo: (() -> Unit)? = null,
     onMoveTo: (() -> Unit)? = null,
-    onFileInfo: (() -> Unit)? = null
+    onFileInfo: (() -> Unit)? = null,
+    onEditImage: (() -> Unit)? = null
 ) {
     val isEditableDoc = file.extension.lowercase() in EDITABLE_DOCUMENT_EXTENSIONS
+    val isImageFile = file.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "bmp", "heic", "heif", "gif")
     val menuScrollState = rememberScrollState()
     var isTouchingMenu by remember(expanded) { mutableStateOf(false) }
     LaunchedEffect(expanded, menuScrollState.isScrollInProgress, isTouchingMenu) {
@@ -382,6 +386,13 @@ fun FileOverflowMenu(
                 text = { Text("Add to playlist…") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = MaterialTheme.colorScheme.primary) },
                 onClick = { onDismiss(); onAddToPlaylist() }
+            )
+        }
+        if (isImageFile && onEditImage != null) {
+            DropdownMenuItem(
+                text = { Text("Edits") },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { onDismiss(); onEditImage() }
             )
         }
         if (isEditableDoc) {

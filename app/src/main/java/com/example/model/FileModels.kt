@@ -6,7 +6,7 @@ enum class FileCategory(val label: String) {
     VIDEOS("Videos"),
     AUDIO("Audio"),
     DOCUMENTS("Documents"),
-    ARCHIVES("Converted & ZIPs")
+    ARCHIVES("File Converter")
 }
 
 enum class FileOrigin {
@@ -18,6 +18,7 @@ enum class FileOrigin {
 
 enum class SortOption(val label: String) {
     DATE_DESC("Newest first"),
+    DATE_ASC("Oldest first"),
     NAME_ASC("Name (A–Z)"),
     NAME_DESC("Name (Z–A)"),
     SIZE_DESC("Largest first"),

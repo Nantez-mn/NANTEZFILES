@@ -696,6 +696,48 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun runSaveEditedImage(
+        file: ManagedFile,
+        brightness: Float,
+        contrast: Float,
+        saturation: Float,
+        blurLevel: Int,
+        filterPreset: String,
+        cropAspectRatio: Float?,
+        rotationDegrees: Float,
+        flipH: Boolean,
+        flipV: Boolean,
+        onDone: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            mediaToolsEngine.saveEditedImage(
+                source = file,
+                brightness = brightness,
+                contrast = contrast,
+                saturation = saturation,
+                blurLevel = blurLevel,
+                filterPreset = filterPreset,
+                cropAspectRatio = cropAspectRatio,
+                rotationDegrees = rotationDegrees,
+                flipH = flipH,
+                flipV = flipV
+            ).onSuccess { outFile ->
+                fileRepository.registerConvertedFile(
+                    outputFile = outFile,
+                    sourceName = file.name,
+                    sourceExt = file.extension,
+                    targetExt = "JPG",
+                    notes = "Edited image"
+                )
+                _events.emit("Saved edited image: ${outFile.name}")
+                onDone()
+            }.onFailure {
+                _events.emit(it.message ?: "Failed to save edits")
+                onDone()
+            }
+        }
+    }
+
     fun runVideoToAudio(
         source: ManagedFile,
         audioFormat: com.example.converter.AudioExportFormat = com.example.converter.AudioExportFormat.M4A,
@@ -908,15 +950,30 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runAddMusicToVideo(videoSource: ManagedFile, audioSource: ManagedFile) {
+    fun runAddMusicToVideo(
+        videoSource: ManagedFile,
+        audioSource: ManagedFile,
+        audioStartMs: Long = 0L,
+        audioEndMs: Long = Long.MAX_VALUE
+    ) {
         launchStudioTask("Adding music to ${videoSource.name}…") { onProgress ->
-            val out = videoEffectsEngine.addMusicToVideo(videoSource, audioSource, onProgress).getOrThrow()
+            val out = videoEffectsEngine.addMusicToVideo(
+                videoSource = videoSource,
+                audioSource = audioSource,
+                audioStartMs = audioStartMs,
+                audioEndMs = audioEndMs,
+                onProgress = onProgress
+            ).getOrThrow()
             val reg = fileRepository.registerConvertedFile(out, videoSource.name, videoSource.extension, "MP4", "Added Music")
             reg to "Music added: ${out.name}"
         }
     }
 
-    fun runSetRingtone(source: ManagedFile) {
+    fun runSetRingtone(
+        source: ManagedFile,
+        startMs: Long = 0L,
+        endMs: Long = Long.MAX_VALUE
+    ) {
         viewModelScope.launch {
             _mediaStudioState.value = _mediaStudioState.value.copy(
                 isBusy = true,
@@ -924,7 +981,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = "Setting ${source.name} as default ringtone…",
                 errorMessage = null
             )
-            mediaToolsEngine.setAsRingtone(source)
+            mediaToolsEngine.setAsRingtone(source, startMs, endMs)
                 .onSuccess { outcome ->
                     if (outcome == RingtoneOutcome.NEEDS_WRITE_SETTINGS) {
                         _mediaStudioState.value = _mediaStudioState.value.copy(
@@ -1248,6 +1305,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         ): List<ManagedFile> {
             return when (option) {
                 SortOption.DATE_DESC -> list.sortedByDescending { it.lastModified }
+                SortOption.DATE_ASC -> list.sortedBy { it.lastModified }
                 SortOption.NAME_ASC -> list.sortedBy { it.name.lowercase() }
                 SortOption.NAME_DESC -> list.sortedByDescending { it.name.lowercase() }
                 SortOption.SIZE_DESC -> list.sortedByDescending { it.sizeBytes }

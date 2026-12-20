@@ -1837,7 +1837,7 @@ class FileRepository(
 
     companion object {
         const val TRASH_TTL_MS = 48L * 60L * 60L * 1000L
-        const val AUTO_RESCAN_INTERVAL_MS = 15L * 60L * 1000L
+        const val AUTO_RESCAN_INTERVAL_MS = 60L * 60L * 1000L
         private const val FIRST_SCAN_BATCH_SIZE = 150
         private const val SCAN_BATCH_SIZE = 2500
 
@@ -1849,8 +1849,9 @@ class FileRepository(
             lastScanTimeMs: Long,
             nowMs: Long = System.currentTimeMillis()
         ): Boolean {
-            // Once files have been imported once and cached locally, never auto-rescan
-            // on launch/resume/timer — only explicit manual refresh rescans storage.
+            // Once files have been imported once and cached locally, keep them loaded
+            // immediately across app restarts; only auto-scan if empty/never scanned,
+            // otherwise let manual refresh (or explicit 1-hour expiry checks) update.
             return nonSafeCount <= 0 || !hasInitialScan
         }
 

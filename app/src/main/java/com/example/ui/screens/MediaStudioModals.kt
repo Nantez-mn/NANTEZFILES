@@ -1056,13 +1056,14 @@ fun MediaCutterEditorModal(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Start / Duration / End fine-stepper pills (matching screenshot)
+                    // Start / Duration / End fine-stepper pills
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TimestampStepperPill(
+                            label = "Start",
                             timeMs = startMs,
                             onStep = { delta ->
                                 startMs = (startMs + delta).coerceIn(0L, endMs - 500L)
@@ -1079,6 +1080,7 @@ fun MediaCutterEditorModal(
                             )
                         }
                         TimestampStepperPill(
+                            label = "End",
                             timeMs = endMs,
                             onStep = { delta ->
                                 endMs = (endMs + delta).coerceIn(startMs + 500L, totalDurMs)
@@ -1086,6 +1088,23 @@ fun MediaCutterEditorModal(
                             }
                         )
                     }
+
+                    // Fine millisecond controls (0–999 ms, labeled 1..0 selector)
+                    var msTargetIsStart by remember { mutableStateOf(true) }
+                    MillisecondFineControls(
+                        isStartSelected = msTargetIsStart,
+                        activeTimeMs = if (msTargetIsStart) startMs else endMs,
+                        onSelectStart = { msTargetIsStart = it },
+                        onAdjustMs = { delta ->
+                            if (msTargetIsStart) {
+                                startMs = (startMs + delta).coerceIn(0L, endMs - 500L)
+                                seekToMs(startMs)
+                            } else {
+                                endMs = (endMs + delta).coerceIn(startMs + 500L, totalDurMs)
+                                seekToMs(endMs)
+                            }
+                        }
+                    )
 
                     // Transport Row: Skip Start, -5s, Play/Pause, +5s, Skip End
                     Row(
@@ -1331,38 +1350,184 @@ fun MediaCutterEditorModal(
 
 @Composable
 private fun TimestampStepperPill(
+    label: String,
     timeMs: Long,
     onStep: (Long) -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.primaryContainer
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.primaryContainer
         ) {
-            IconButton(onClick = { onStep(-500L) }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.Remove, contentDescription = "Decrease time", modifier = Modifier.size(16.dp))
-            }
-            Text(
-                text = formatPreciseTime(timeMs),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            )
-            IconButton(onClick = { onStep(500L) }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.Add, contentDescription = "Increase time", modifier = Modifier.size(16.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+            ) {
+                IconButton(
+                    onClick = { onStep(-1000L) },
+                    modifier = Modifier.testTag("stepper_minus_${label.lowercase()}")
+                ) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label by 1s", modifier = Modifier.size(16.dp))
+                }
+                Text(
+                    text = formatPreciseTime(timeMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                IconButton(
+                    onClick = { onStep(1000L) },
+                    modifier = Modifier.testTag("stepper_plus_${label.lowercase()}")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Increase $label by 1s", modifier = Modifier.size(16.dp))
+                }
             }
         }
     }
 }
 
-private fun formatPreciseTime(ms: Long): String {
+@Composable
+internal fun MillisecondFineControls(
+    isStartSelected: Boolean,
+    activeTimeMs: Long,
+    onSelectStart: (Boolean) -> Unit,
+    onAdjustMs: (Long) -> Unit
+) {
+    val activeTenthsDigit = ((activeTimeMs % 1000L) / 100L).toInt().coerceIn(0, 9)
+    val digits = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 0)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = isStartSelected,
+                        onClick = { onSelectStart(true) },
+                        label = { Text("Start ms", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = !isStartSelected,
+                        onClick = { onSelectStart(false) },
+                        label = { Text("End ms", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAdjustMs(-100L) }
+                            .testTag("ms_minus_100")
+                    ) {
+                        Text(
+                            "-100",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAdjustMs(-10L) }
+                            .testTag("ms_minus_10")
+                    ) {
+                        Text(
+                            "-10",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAdjustMs(10L) }
+                            .testTag("ms_plus_10")
+                    ) {
+                        Text(
+                            "+10",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAdjustMs(100L) }
+                            .testTag("ms_plus_100")
+                    ) {
+                        Text(
+                            "+100",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+            // Millisecond scale labeled 1..0 (each step = 100ms tenth of a second)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                digits.forEach { d ->
+                    val active = d == activeTenthsDigit
+                    Surface(
+                        shape = CircleShape,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val targetSub = d * 100L
+                                val curSub = activeTimeMs % 1000L
+                                onAdjustMs(targetSub - curSub)
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = d.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatPreciseTime(ms: Long): String {
     val safe = ms.coerceAtLeast(0L)
     val totalSec = safe / 1000L
-    val tenths = (safe % 1000L) / 100L
+    val remMs = safe % 1000L
     val min = totalSec / 60L
     val sec = totalSec % 60L
-    return String.format(Locale.US, "%02d:%02d.%d", min, sec, tenths)
+    return String.format(Locale.US, "%02d:%02d.%03d", min, sec, remMs)
 }
