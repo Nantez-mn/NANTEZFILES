@@ -28,6 +28,7 @@ import com.example.model.ManagedFile
 import com.example.model.SortOption
 import com.example.model.StorageStats
 import com.example.ui.theme.AppThemeMode
+import com.example.util.FileUtils
 import com.example.util.StoragePermissions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -363,6 +364,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         AudioPlaybackController.setStarToggleHandler { file ->
             toggleStar(file)
         }
+        AudioPlaybackController.setStaleFileHandler { missing ->
+            pruneStaleCachedFile(missing)
+        }
         viewModelScope.launch {
             fileRepository.allFilesFlow.collect { all ->
                 val starredIds = all.asSequence()
@@ -405,7 +409,26 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         AudioPlaybackController.setAudioLibraryProvider(null)
         AudioPlaybackController.setStarToggleHandler(null)
+        AudioPlaybackController.setStaleFileHandler(null)
         storageWatcher.stop()
+    }
+
+    fun pruneStaleCachedFile(file: ManagedFile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val localExists = FileUtils.resolveExistingLocalFile(file) != null
+            if (localExists) return@launch
+            val contentUri = file.mediaContentUri.takeIf { it.startsWith("content://") }
+                ?: file.uriString.takeIf { it.startsWith("content://") }
+            if (contentUri != null) {
+                val stillReadable = runCatching {
+                    getApplication<Application>().contentResolver
+                        .openAssetFileDescriptor(android.net.Uri.parse(contentUri), "r")
+                        ?.use { true } ?: false
+                }.getOrDefault(false)
+                if (stillReadable) return@launch
+            }
+            fileRepository.deleteStaleCacheEntry(file.id)
+        }
     }
 
     private var pendingRescanAfterActive = false

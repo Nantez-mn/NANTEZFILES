@@ -589,6 +589,15 @@ private fun VideoMediaPlayerContent(
         }
     }
 
+    val latestOnSelectTrack by rememberUpdatedState(onSelectTrack)
+    LaunchedEffect(file.id) {
+        AudioPlaybackController.autoSwitchedFile.collect { (fromId, toFile) ->
+            if (fromId == file.id && toFile.id != file.id) {
+                latestOnSelectTrack(toFile)
+            }
+        }
+    }
+
     LaunchedEffect(file.id, surfaceHolderRef) {
         val holder = surfaceHolderRef
         if (holder != null) {
@@ -1603,10 +1612,6 @@ private fun Modifier.videoStageGestures(
                             latestHudUpdate(GestureHudState(GestureHudType.BRIGHTNESS, percent = currentBrightness))
                         } else {
                             currentVolFrac = (currentVolFrac + stepFrac).coerceIn(0f, 1f)
-                            val targetVol = (currentVolFrac * maxVol).roundToInt().coerceIn(0, maxVol)
-                            runCatching {
-                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                            }
                             AudioPlaybackController.setSystemVolumePercent(currentVolFrac)
                             latestHudUpdate(GestureHudState(GestureHudType.VOLUME, percent = currentVolFrac))
                         }
@@ -1699,10 +1704,6 @@ private fun Modifier.playerScreenVerticalGestures(
                     onHudUpdate(GestureHudState(GestureHudType.BRIGHTNESS, currentBrightness))
                 } else {
                     currentVolFrac = (currentVolFrac + stepFrac).coerceIn(0f, 1.0f)
-                    val targetVol = (currentVolFrac * maxVol).roundToInt().coerceIn(0, maxVol)
-                    runCatching {
-                        audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                    }
                     AudioPlaybackController.setSystemVolumePercent(currentVolFrac)
                     onHudUpdate(GestureHudState(GestureHudType.VOLUME, currentVolFrac))
                 }

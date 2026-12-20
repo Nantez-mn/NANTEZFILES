@@ -569,4 +569,55 @@ class VioletFilesConverterTest {
         assertEquals(1, com.example.ui.components.classifyVideoEdgeTap(0.83f))
         assertEquals(1, com.example.ui.components.classifyVideoEdgeTap(0.98f))
     }
+
+    @Test
+    fun `special character video paths with hash percent plus question and spaces resolve cleanly`() {
+        val dir = createTempDirectory("violet_special_uri").toFile()
+        val trickyName = "She_is_so_busy.__#zokeshorts___100%+free?clip (1).mp4"
+        val realFile = File(dir, trickyName).apply { writeText("video") }
+
+        val encodedUri = "file://${realFile.absolutePath}"
+            .replace("%", "%25")
+            .replace("#", "%23")
+            .replace("?", "%3F")
+            .replace(" ", "%20")
+
+        // Decode preserves literal '+' and reverses %23 / %3F / %20 / %25
+        assertEquals(
+            "file://${realFile.absolutePath}",
+            FileUtils.percentDecodePath(encodedUri)
+        )
+
+        // When id is raw path and uriString is percent-encoded (MediaStore scan case)
+        val fromMediaStore = com.example.model.ManagedFile(
+            id = realFile.absolutePath,
+            name = trickyName,
+            extension = "mp4",
+            mimeType = "video/mp4",
+            sizeBytes = realFile.length(),
+            lastModified = realFile.lastModified(),
+            uriString = encodedUri,
+            parentFolder = dir.name,
+            relativePath = trickyName,
+            category = FileCategory.VIDEOS,
+            origin = com.example.model.FileOrigin.MEDIA_STORE
+        )
+        assertEquals(realFile.absolutePath, FileUtils.resolveExistingLocalFile(fromMediaStore)?.absolutePath)
+
+        // When id is content:// and only percent-encoded file:// uriString is present
+        val encodedOnly = fromMediaStore.copy(id = "content://media/external/video/media/999")
+        assertEquals(realFile.absolutePath, FileUtils.resolveExistingLocalFile(encodedOnly)?.absolutePath)
+
+        // When file:// uriString contains an unencoded literal '#'
+        val unencodedOnly = fromMediaStore.copy(
+            id = "content://media/external/video/media/1000",
+            uriString = "file://${realFile.absolutePath}"
+        )
+        assertEquals(realFile.absolutePath, FileUtils.resolveExistingLocalFile(unencodedOnly)?.absolutePath)
+
+        // When file has been deleted externally, resolveExistingLocalFile returns null cleanly
+        realFile.delete()
+        assertEquals(null, FileUtils.resolveExistingLocalFile(fromMediaStore))
+        dir.deleteRecursively()
+    }
 }

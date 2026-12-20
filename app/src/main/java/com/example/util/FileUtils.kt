@@ -128,27 +128,98 @@ object FileUtils {
         }
     }
 
+    /**
+     * RFC-3986 percent-decoder that leaves literal '+' intact (unlike URLDecoder).
+     * Safe to call in pure JVM unit tests without Android Uri stubs.
+     */
+    internal fun percentDecodePath(value: String): String {
+        if ('%' !in value) return value
+        val len = value.length
+        val out = ByteArray(len)
+        var outIdx = 0
+        var i = 0
+        while (i < len) {
+            val ch = value[i]
+            if (ch == '%' && i + 2 < len) {
+                val hi = value[i + 1].digitToIntOrNull(16)
+                val lo = value[i + 2].digitToIntOrNull(16)
+                if (hi != null && lo != null) {
+                    out[outIdx++] = ((hi shl 4) or lo).toByte()
+                    i += 3
+                    continue
+                }
+            }
+            val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+            var b = 0
+            while (b < bytes.size && outIdx < out.size) {
+                out[outIdx++] = bytes[b++]
+            }
+            if (outIdx == out.size && b < bytes.size) {
+                return value
+            }
+            i++
+        }
+        return String(out, 0, outIdx, Charsets.UTF_8)
+    }
+
+    /**
+     * Returns ordered, deduplicated absolute local path candidates for a ManagedFile.
+     * Prefers raw file.id first (immune to #, %, ?, spaces), then decoded/raw file:// paths.
+     */
+    fun candidateLocalPaths(file: ManagedFile): List<String> {
+        val result = ArrayList<String>(4)
+        fun addCandidate(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("content://", ignoreCase = true)) return
+            if (trimmed.startsWith("file://", ignoreCase = true)) {
+                val fullStripped = trimmed.removePrefix("file://").removePrefix("FILE://")
+                val fullDecoded = percentDecodePath(fullStripped)
+                if (fullDecoded.startsWith("/") && fullDecoded !in result) result.add(fullDecoded)
+                if (fullStripped.startsWith("/") && fullStripped !in result) result.add(fullStripped)
+            } else if (trimmed.startsWith("/")) {
+                if (trimmed !in result) result.add(trimmed)
+                val decoded = percentDecodePath(trimmed)
+                if (decoded !in result) result.add(decoded)
+            }
+        }
+        addCandidate(file.id)
+        addCandidate(file.uriString)
+        addCandidate(file.mediaContentUri)
+        return result
+    }
+
+    fun resolveExistingLocalFile(file: ManagedFile): File? {
+        for (path in candidateLocalPaths(file)) {
+            val candidate = File(path)
+            if (candidate.exists() && candidate.isFile) {
+                return candidate
+            }
+        }
+        return null
+    }
+
     fun bestReadableUri(file: ManagedFile): Uri {
         if (file.uriString.startsWith("content://")) {
             return Uri.parse(file.uriString)
         }
-        val rawPath = file.uriString.removePrefix("file://")
-        val diskFile = File(rawPath)
-        if (diskFile.exists() && diskFile.canRead()) {
-            return Uri.parse(file.uriString)
+        val diskFile = resolveExistingLocalFile(file)
+        if (diskFile != null && diskFile.canRead()) {
+            return Uri.fromFile(diskFile)
         }
         if (file.mediaContentUri.startsWith("content://")) {
             return Uri.parse(file.mediaContentUri)
+        }
+        val fallbackLocal = candidateLocalPaths(file).firstOrNull()
+        if (fallbackLocal != null) {
+            return Uri.fromFile(File(fallbackLocal))
         }
         return Uri.parse(file.uriString)
     }
 
     fun resolveSharableUri(context: Context, file: ManagedFile): Uri {
         val authority = "${context.packageName}.fileprovider"
-        val diskCandidates = listOfNotNull(
-            file.uriString.takeIf { it.isNotBlank() && !it.startsWith("content://") }?.removePrefix("file://"),
-            file.id.takeIf { it.isNotBlank() && !it.startsWith("content://") }
-        ).distinct()
+        val diskCandidates = candidateLocalPaths(file)
 
         for (path in diskCandidates) {
             val javaFile = File(path)
@@ -170,7 +241,8 @@ object FileUtils {
             return contentUri
         }
 
-        val fallbackPath = file.uriString.removePrefix("file://").ifBlank { file.id }
+        val fallbackPath = diskCandidates.firstOrNull()
+            ?: file.uriString.removePrefix("file://").ifBlank { file.id }
         return FileProvider.getUriForFile(context, authority, File(fallbackPath))
     }
 

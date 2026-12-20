@@ -610,14 +610,20 @@ class FileRepository(
         deletedIds.size
     }
 
+    /**
+     * Removes a single stale Room cache entry when the underlying file no longer exists on disk.
+     */
+    suspend fun deleteStaleCacheEntry(fileId: String) = withContext(Dispatchers.IO) {
+        if (fileId.isNotBlank()) {
+            cachedFileDao.deleteById(fileId)
+        }
+    }
+
     private fun deletePhysicalFile(file: ManagedFile): Boolean {
         return try {
             var fileDeleted = true
-            val diskPath = when {
-                !file.id.startsWith("content://") -> file.id
-                !file.uriString.startsWith("content://") -> file.uriString.removePrefix("file://")
-                else -> null
-            }
+            val diskPath = FileUtils.resolveExistingLocalFile(file)?.absolutePath
+                ?: FileUtils.candidateLocalPaths(file).firstOrNull()
 
             if (diskPath != null) {
                 val target = File(diskPath)
