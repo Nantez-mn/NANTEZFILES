@@ -17,8 +17,11 @@ class NantezApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memClass = am?.memoryClass ?: 128
-        val isUltraLowRam = am?.isLowRamDevice == true || memClass <= 64
-        val isLowRam = isUltraLowRam || memClass <= 96
+        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        val totalMb = if (memInfo.totalMem > 0L) memInfo.totalMem / (1024L * 1024L) else Long.MAX_VALUE
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+        val isUltraLowRam = am?.isLowRamDevice == true || memClass <= 64 || totalMb <= 1300L
+        val isLowRam = isUltraLowRam || memClass <= 128 || totalMb <= 2300L || cpuCores <= 4
 
         return ImageLoader.Builder(this)
             .allowRgb565(isLowRam)

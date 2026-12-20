@@ -1369,22 +1369,23 @@ private fun TimestampStepperPill(
                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
             ) {
                 IconButton(
-                    onClick = { onStep(-1000L) },
+                    onClick = { onStep(-100L) },
                     modifier = Modifier.testTag("stepper_minus_${label.lowercase()}")
                 ) {
-                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label by 1s", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label by 0.1s (100 ms)", modifier = Modifier.size(16.dp))
                 }
                 Text(
                     text = formatPreciseTime(timeMs),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
                 IconButton(
-                    onClick = { onStep(1000L) },
+                    onClick = { onStep(100L) },
                     modifier = Modifier.testTag("stepper_plus_${label.lowercase()}")
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Increase $label by 1s", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "Increase $label by 0.1s (100 ms)", modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -1409,6 +1410,11 @@ internal fun MillisecondFineControls(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Text(
+                text = "Milliseconds (1/1000 s) · −/+ steps 0.1 s (100 ms)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1492,7 +1498,7 @@ internal fun MillisecondFineControls(
             // Millisecond scale labeled 1..0 (each step = 100ms tenth of a second)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 digits.forEach { d ->
                     val active = d == activeTenthsDigit
@@ -1500,7 +1506,8 @@ internal fun MillisecondFineControls(
                         shape = CircleShape,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
                         modifier = Modifier
-                            .size(26.dp)
+                            .weight(1f)
+                            .height(30.dp)
                             .clip(CircleShape)
                             .clickable {
                                 val targetSub = d * 100L

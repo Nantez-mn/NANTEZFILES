@@ -263,12 +263,16 @@ fun FilePreviewScreen(
                     MediaFormats.isAudio(file) -> PreviewContent.AudioPlayer
                     ext == "pdf" || file.mimeType.equals("application/pdf", ignoreCase = true) -> {
                         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                        val lowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 96
+                        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+                        val lowRam = am?.isLowRamDevice == true ||
+                            (am?.memoryClass ?: 256) <= 128 ||
+                            (memInfo.totalMem in 1L..(2250L * 1024L * 1024L))
                         val local = fileRepository.resolveLocalTempCopy(file)
                         val pages = PdfEngine.renderPdfToBitmaps(
                             local,
                             scale = if (lowRam) 1.0f else 1.35f,
-                            maxPages = if (lowRam) 12 else 25
+                            maxPages = if (lowRam) 10 else 25,
+                            lowRam = lowRam
                         )
                         if (pages.isEmpty()) PreviewContent.InfoOnly("No renderable PDF pages found.")
                         else PreviewContent.PdfPages(pages)

@@ -32,20 +32,38 @@ object PdfEngine {
     /**
      * Renders every PDF page via Android's native PdfRenderer to crisp Bitmaps.
      */
-    fun renderPdfToBitmaps(pdfFile: File, scale: Float = 1.8f, maxPages: Int = 50): List<Bitmap> {
+    fun renderPdfToBitmaps(
+        pdfFile: File,
+        scale: Float = 1.8f,
+        maxPages: Int = 50,
+        lowRam: Boolean = false
+    ): List<Bitmap> {
         val bitmaps = mutableListOf<Bitmap>()
+        val maxW = if (lowRam) 960 else 1650
+        val maxH = if (lowRam) 1360 else 2340
         val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
         pfd.use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 val count = renderer.pageCount.coerceAtMost(maxPages)
                 for (i in 0 until count) {
                     renderer.openPage(i).use { page ->
-                        val w = (page.width * scale).toInt().coerceIn(320, 1650)
-                        val h = (page.height * scale).toInt().coerceIn(320, 2340)
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmaps.add(bmp)
+                        val w = (page.width * scale).toInt().coerceIn(320, maxW)
+                        val h = (page.height * scale).toInt().coerceIn(320, maxH)
+                        // PdfRenderer requires ARGB_8888; down-convert to RGB_565 on low-RAM to halve retained RAM.
+                        val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        argb.eraseColor(Color.WHITE)
+                        page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        if (lowRam) {
+                            val compact = argb.copy(Bitmap.Config.RGB_565, false)
+                            if (compact != null) {
+                                argb.recycle()
+                                bitmaps.add(compact)
+                            } else {
+                                bitmaps.add(argb)
+                            }
+                        } else {
+                            bitmaps.add(argb)
+                        }
                     }
                 }
             }
@@ -610,7 +628,7 @@ object PdfEngine {
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): Int {
         require(pdfFiles.size >= 2) { "Select at least 2 PDF files to merge" }
-        val maxRenderSide = if (lowRam) 1400 else 1850
+        val maxRenderSide = if (lowRam) 1150 else 1700
         val pdfDocument = PdfDocument()
         var mergedPages = 0
         try {

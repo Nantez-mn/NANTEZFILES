@@ -601,9 +601,13 @@ private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDe
     return null
 }
 
-private const val MAX_PDF_CACHE_KB = 512
-private const val MAX_VIDEO_CACHE_KB = 1024
-private const val MAX_FULL_VIDEO_CACHE_KB = 2048
+private val IS_CONSTRAINED_THUMB_DEVICE: Boolean =
+    Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L ||
+        Runtime.getRuntime().availableProcessors() <= 4
+
+private val MAX_PDF_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 256 else 512
+private val MAX_VIDEO_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 512 else 1024
+private val MAX_FULL_VIDEO_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 1024 else 2048
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
@@ -617,5 +621,5 @@ private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VID
     override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
-private val thumbSemaphore = Semaphore(2)
+private val thumbSemaphore = Semaphore(if (IS_CONSTRAINED_THUMB_DEVICE) 1 else 2)
 

@@ -282,11 +282,14 @@ object AudioPlaybackController {
             val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             val actMgr = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
             val memClass = actMgr?.memoryClass ?: 128
-            isUltraLowRamMode = actMgr?.isLowRamDevice == true || memClass <= 64
-            isLowRamMode = isUltraLowRamMode || memClass <= 96
+            val memInfo = android.app.ActivityManager.MemoryInfo().also { actMgr?.getMemoryInfo(it) }
+            val totalMb = if (memInfo.totalMem > 0L) memInfo.totalMem / (1024L * 1024L) else Long.MAX_VALUE
+            val cpuCores = Runtime.getRuntime().availableProcessors()
+            isUltraLowRamMode = actMgr?.isLowRamDevice == true || memClass <= 64 || totalMb <= 1300L
+            isLowRamMode = isUltraLowRamMode || memClass <= 128 || totalMb <= 2300L || cpuCores <= 4
             if (isLowRamMode) {
-                audioMetaCache.resize(if (isUltraLowRamMode) 8 else 12)
-                videoMetaCache.resize(if (isUltraLowRamMode) 8 else 12)
+                audioMetaCache.resize(if (isUltraLowRamMode) 6 else 10)
+                videoMetaCache.resize(if (isUltraLowRamMode) 6 else 10)
             }
             cachedMaxMusicVolume = (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
             val prefs = appCtx.getSharedPreferences("nantez_playback_prefs", Context.MODE_PRIVATE)
@@ -2344,7 +2347,13 @@ object AudioPlaybackController {
                         }
                     }
                 }
-                delay(300L)
+                delay(
+                    when {
+                        isUltraLowRamMode -> 500L
+                        isLowRamMode -> 380L
+                        else -> 280L
+                    }
+                )
             }
         }
     }

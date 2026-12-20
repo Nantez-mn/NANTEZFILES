@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -87,8 +89,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.converter.ConversionCatalog
 import com.example.converter.ConversionFormat
 import com.example.converter.ConversionOption
@@ -174,6 +174,7 @@ fun ConverterHubScreen(
         selectedFile?.let { ConversionCatalog.availableTargetsFor(it.extension) } ?: emptyList()
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -727,6 +728,7 @@ fun ConverterHubScreen(
             }
         )
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -802,13 +804,77 @@ private fun FullScreenConverterFilePickerDialog(
     }
 
     val showTypeChips = mode == PickerMode.SINGLE_FILE || mode == PickerMode.BATCH_FILES
+    val isStrictSingleTool = mode == PickerMode.QUICK_TOOL_FILE && quickTool?.targetFormat != null
+    val allPdfsSelected = selectedFiles.size >= 2 && selectedFiles.all { it.extension.equals("pdf", ignoreCase = true) }
+    val allImagesSelected = selectedFiles.isNotEmpty() && selectedFiles.all { it.extension.lowercase() in IMAGE_EXT_SET }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    val primaryButtonText: String
+    val topBarActionText: String
+    val primaryButtonIcon: ImageVector
+    val primaryButtonEnabled: Boolean
+    val primaryButtonTag: String
+    val onPrimaryAction: () -> Unit
+
+    when {
+        selectedFiles.isEmpty() -> {
+            primaryButtonText = ""
+            topBarActionText = ""
+            primaryButtonIcon = Icons.Rounded.CheckCircle
+            primaryButtonEnabled = false
+            primaryButtonTag = "picker_confirm_empty"
+            onPrimaryAction = {}
+        }
+        mode == PickerMode.BATCH_PDFS || allPdfsSelected -> {
+            primaryButtonText = if (selectedFiles.size < 2) "Pick ${2 - selectedFiles.size} more PDF" else "Merge ${selectedFiles.size} PDFs"
+            topBarActionText = if (selectedFiles.size < 2) "Merge" else "Merge (${selectedFiles.size})"
+            primaryButtonIcon = Icons.Rounded.MergeType
+            primaryButtonEnabled = selectedFiles.size >= 2
+            primaryButtonTag = "picker_merge_pdfs_button"
+            onPrimaryAction = { onConfirmMergePdfs(selectedFiles) }
+        }
+        mode == PickerMode.BATCH_IMAGES || (selectedFiles.size >= 2 && allImagesSelected) -> {
+            primaryButtonText = "Combine ${selectedFiles.size} into PDF"
+            topBarActionText = "To PDF (${selectedFiles.size})"
+            primaryButtonIcon = Icons.Rounded.PictureAsPdf
+            primaryButtonEnabled = true
+            primaryButtonTag = "picker_images_to_pdf_button"
+            onPrimaryAction = { onConfirmImagesToPdf(selectedFiles) }
+        }
+        selectedFiles.size == 1 -> {
+            primaryButtonText = when {
+                mode == PickerMode.QUICK_TOOL_FILE && quickTool != null -> {
+                    if (quickTool.targetFormat == ConversionFormat.UNZIP) "Unzip Archive" else "Convert · ${quickTool.label}"
+                }
+                mode == PickerMode.BATCH_FILES -> "Zip 1 file"
+                else -> "Use Selected File"
+            }
+            topBarActionText = when {
+                mode == PickerMode.QUICK_TOOL_FILE && quickTool?.targetFormat == ConversionFormat.UNZIP -> "Unzip"
+                mode == PickerMode.QUICK_TOOL_FILE -> "Convert"
+                mode == PickerMode.BATCH_FILES -> "Zip"
+                else -> "Select"
+            }
+            primaryButtonIcon = Icons.Rounded.CheckCircle
+            primaryButtonEnabled = true
+            primaryButtonTag = "picker_confirm_single_button"
+            onPrimaryAction = { onConfirmSingle(selectedFiles.first()) }
+        }
+        else -> {
+            primaryButtonText = "Zip ${selectedFiles.size} files"
+            topBarActionText = "Zip (${selectedFiles.size})"
+            primaryButtonIcon = Icons.Rounded.FolderZip
+            primaryButtonEnabled = true
+            primaryButtonTag = "picker_zip_button"
+            onPrimaryAction = { onConfirmZip(selectedFiles) }
+        }
+    }
+
+    // Inline full-screen overlay instead of Dialog so WindowInsets and bottomBar match Activity bounds on One UI.
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(enabled = false) {},
+        color = MaterialTheme.colorScheme.background
     ) {
         BackHandler {
             if (searchQuery.isNotEmpty()) {
@@ -851,10 +917,10 @@ private fun FullScreenConverterFilePickerDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (selectedOrderIds.isEmpty()) {
-                                    "${filteredFiles.size} file(s) available"
-                                } else {
-                                    "${selectedOrderIds.size} selected (ordered)"
+                                text = when {
+                                    selectedOrderIds.isEmpty() -> "${filteredFiles.size} file(s) available"
+                                    isStrictSingleTool -> "1 file ready"
+                                    else -> "${selectedOrderIds.size} selected (ordered)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.85f)
@@ -863,13 +929,29 @@ private fun FullScreenConverterFilePickerDialog(
                     },
                     actions = {
                         if (selectedOrderIds.isNotEmpty()) {
-                            TextButton(
+                            IconButton(
                                 onClick = { selectedOrderIds.clear() },
                                 modifier = Modifier.testTag("picker_clear_button")
                             ) {
-                                Text("Clear", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear selection", tint = Color.White)
                             }
-                        } else if (filteredFiles.isNotEmpty() && mode != PickerMode.SINGLE_FILE) {
+                            if (primaryButtonEnabled) {
+                                Button(
+                                    onClick = onPrimaryAction,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color(0xFF5B00D6)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("picker_topbar_confirm_button")
+                                ) {
+                                    Text(topBarActionText, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        } else if (filteredFiles.isNotEmpty() && mode != PickerMode.SINGLE_FILE && !isStrictSingleTool) {
                             TextButton(
                                 onClick = {
                                     filteredFiles.take(50).forEach { f ->
@@ -886,21 +968,22 @@ private fun FullScreenConverterFilePickerDialog(
             },
             bottomBar = {
                 Surface(
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
+                    tonalElevation = 8.dp,
+                    shadowElevation = 10.dp,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         if (selectedFiles.isEmpty()) {
                             Text(
-                                text = when (mode) {
-                                    PickerMode.BATCH_PDFS -> "Tap 2 or more PDFs in the order you want them merged."
-                                    PickerMode.BATCH_IMAGES -> "Tap 1 or more images to combine into a single PDF."
-                                    PickerMode.BATCH_FILES -> "Tap files to include in the ZIP archive."
+                                text = when {
+                                    mode == PickerMode.BATCH_PDFS -> "Tap 2 or more PDFs in the order you want them merged."
+                                    mode == PickerMode.BATCH_IMAGES -> "Tap 1 or more images to combine into a single PDF."
+                                    mode == PickerMode.BATCH_FILES -> "Tap files to include in the ZIP archive."
+                                    isStrictSingleTool -> "Tap a file to select it, then tap Convert."
                                     else -> "Tap 1 file to convert, or tap multiple PDFs/images to merge or ZIP."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -911,8 +994,6 @@ private fun FullScreenConverterFilePickerDialog(
                                     .padding(horizontal = 16.dp, vertical = 14.dp)
                             )
                         } else {
-                            val allPdfs = selectedFiles.size >= 2 && selectedFiles.all { it.extension.equals("pdf", ignoreCase = true) }
-                            val allImages = selectedFiles.all { it.extension.lowercase() in IMAGE_EXT_SET }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -920,71 +1001,28 @@ private fun FullScreenConverterFilePickerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                when {
-                                    mode == PickerMode.BATCH_PDFS || allPdfs -> {
-                                        Button(
-                                            onClick = { onConfirmMergePdfs(selectedFiles) },
-                                            enabled = selectedFiles.size >= 2,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("picker_merge_pdfs_button")
-                                        ) {
-                                            Icon(Icons.Rounded.MergeType, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                if (selectedFiles.size < 2) "Pick ${2 - selectedFiles.size} more PDF"
-                                                else "Merge ${selectedFiles.size} PDFs"
-                                            )
-                                        }
-                                    }
-                                    mode == PickerMode.BATCH_IMAGES || (selectedFiles.size >= 2 && allImages) -> {
-                                        Button(
-                                            onClick = { onConfirmImagesToPdf(selectedFiles) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("picker_images_to_pdf_button")
-                                        ) {
-                                            Icon(Icons.Rounded.PictureAsPdf, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Combine ${selectedFiles.size} into PDF")
-                                        }
-                                    }
-                                    selectedFiles.size == 1 -> {
-                                        Button(
-                                            onClick = { onConfirmSingle(selectedFiles.first()) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("picker_confirm_single_button")
-                                        ) {
-                                            Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                if (mode == PickerMode.QUICK_TOOL_FILE && quickTool != null) {
-                                                    quickTool.label
-                                                } else if (mode == PickerMode.BATCH_FILES) {
-                                                    "Zip 1 file"
-                                                } else {
-                                                    "Select File"
-                                                }
-                                            )
-                                        }
-                                    }
-                                    else -> {
-                                        Button(
-                                            onClick = { onConfirmZip(selectedFiles) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("picker_zip_button")
-                                        ) {
-                                            Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Zip ${selectedFiles.size} files")
-                                        }
-                                    }
+                                OutlinedButton(
+                                    onClick = { selectedOrderIds.clear() },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Clear")
+                                }
+                                Button(
+                                    onClick = onPrimaryAction,
+                                    enabled = primaryButtonEnabled,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag(primaryButtonTag)
+                                ) {
+                                    Icon(primaryButtonIcon, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = primaryButtonText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -1065,6 +1103,9 @@ private fun FullScreenConverterFilePickerDialog(
                                     .clickable {
                                         if (isSelected) {
                                             selectedOrderIds.remove(file.id)
+                                        } else if (isStrictSingleTool) {
+                                            selectedOrderIds.clear()
+                                            selectedOrderIds.add(file.id)
                                         } else {
                                             selectedOrderIds.add(file.id)
                                         }
@@ -1109,6 +1150,7 @@ private fun FullScreenConverterFilePickerDialog(
                                             checked = isSelected,
                                             onCheckedChange = { checked ->
                                                 if (checked && file.id !in selectedOrderIds) {
+                                                    if (isStrictSingleTool) selectedOrderIds.clear()
                                                     selectedOrderIds.add(file.id)
                                                 } else if (!checked) {
                                                     selectedOrderIds.remove(file.id)
