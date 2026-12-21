@@ -26,21 +26,30 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.FormatColorFill
+import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatStrikethrough
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -60,6 +69,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,7 +101,38 @@ private val WORD_FONT_FAMILIES = listOf(
     "Courier New"
 )
 
-private val WORD_FONT_SIZES_SP = listOf(10f, 12f, 14f, 15f, 18f, 20f, 24f, 28f)
+private val WORD_FONT_SIZES_SP = listOf(10f, 12f, 14f, 15f, 18f, 20f, 24f, 28f, 36f, 48f)
+
+private val WORD_HIGHLIGHT_SWATCHES: List<Pair<String?, String>> = listOf(
+    null to "None",
+    "FFF59D" to "Yellow",
+    "C8E6C9" to "Green",
+    "B2EBF2" to "Cyan",
+    "F8BBD0" to "Pink",
+    "FFE0B2" to "Orange",
+    "E1BEE7" to "Lavender"
+)
+
+private val WORD_TEXT_COLOR_SWATCHES: List<Pair<String?, String>> = listOf(
+    null to "Auto",
+    "1B1528" to "Black",
+    "5B00D6" to "Purple",
+    "D32F2F" to "Red",
+    "1565C0" to "Blue",
+    "2E7D32" to "Green",
+    "E65100" to "Orange"
+)
+
+private fun parseHexColorOrNull(hex: String?): Color? {
+    if (hex.isNullOrBlank()) return null
+    return runCatching { Color(android.graphics.Color.parseColor("#${hex.removePrefix("#")}")) }.getOrNull()
+}
+
+private fun composeTextAlign(alignment: String): TextAlign = when (alignment.uppercase()) {
+    "CENTER" -> TextAlign.Center
+    "RIGHT" -> TextAlign.End
+    else -> TextAlign.Start
+}
 
 private fun composeFontFamilyForName(fontName: String): FontFamily {
     return when {
@@ -112,10 +154,14 @@ fun WordBlockEditorBody(
     var activeUid by remember(blocks.size) { mutableStateOf(blocks.firstOrNull()?.uid) }
     var paperMode by remember { mutableStateOf(true) }
     var showFontMenu by remember { mutableStateOf(false) }
-    var showSizeMenu by remember { mutableStateOf(false) }
+    var showSizeDialog by remember { mutableStateOf(false) }
+    var showStyleMenu by remember { mutableStateOf(false) }
+    var showHighlightRow by remember { mutableStateOf(false) }
+    var showColorRow by remember { mutableStateOf(false) }
 
     val activeIdx = blocks.indexOfFirst { it.uid == activeUid }.takeIf { it >= 0 } ?: 0
     val activeBlock = blocks.getOrNull(activeIdx)
+    val isEditableText = activeBlock is EditableWordBlock.Paragraph || activeBlock is EditableWordBlock.Heading
     val currentFontName = when (activeBlock) {
         is EditableWordBlock.Paragraph -> activeBlock.fontFamily
         is EditableWordBlock.Heading -> activeBlock.fontFamily
@@ -123,224 +169,525 @@ fun WordBlockEditorBody(
     }
     val currentFontSizeSp = when (activeBlock) {
         is EditableWordBlock.Paragraph -> activeBlock.fontSizeSp
-        is EditableWordBlock.Heading -> activeBlock.fontSizeSp ?: if (activeBlock.level == 1) 21f else 17f
+        is EditableWordBlock.Heading -> activeBlock.fontSizeSp ?: if (activeBlock.level == 1) 22f else 18f
         else -> 15f
+    }
+    val currentBold = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.bold
+        is EditableWordBlock.Heading -> activeBlock.bold
+        else -> false
+    }
+    val currentItalic = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.italic
+        is EditableWordBlock.Heading -> activeBlock.italic
+        else -> false
+    }
+    val currentUnderline = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.underline
+        is EditableWordBlock.Heading -> activeBlock.underline
+        else -> false
+    }
+    val currentStrike = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.strikethrough
+        is EditableWordBlock.Heading -> activeBlock.strikethrough
+        else -> false
+    }
+    val currentHighlight = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.highlightHex
+        is EditableWordBlock.Heading -> activeBlock.highlightHex
+        else -> null
+    }
+    val currentTextColor = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.textColorHex
+        is EditableWordBlock.Heading -> activeBlock.textColorHex
+        else -> null
+    }
+    val currentAlign = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.alignment
+        is EditableWordBlock.Heading -> activeBlock.alignment
+        else -> "LEFT"
+    }
+    val currentStyleLabel = when (activeBlock) {
+        is EditableWordBlock.Heading -> "H${activeBlock.level}"
+        is EditableWordBlock.Paragraph -> "Normal"
+        else -> "Table"
+    }
+
+    fun updateActiveFontSize(newSize: Float) {
+        val clamped = newSize.coerceIn(8f, 96f)
+        when (activeBlock) {
+            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
+            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
+            else -> Unit
+        }
+    }
+
+    fun updateActiveHeadingLevel(level: Int) {
+        // level 0 = Normal paragraph, 1..3 = Heading 1..3
+        when {
+            level == 0 && activeBlock is EditableWordBlock.Heading -> {
+                blocks[activeIdx] = EditableWordBlock.Paragraph(
+                    uid = activeBlock.uid,
+                    text = activeBlock.text,
+                    bold = false,
+                    italic = activeBlock.italic,
+                    underline = activeBlock.underline,
+                    strikethrough = activeBlock.strikethrough,
+                    fontFamily = activeBlock.fontFamily,
+                    fontSizeSp = 15f,
+                    highlightHex = activeBlock.highlightHex,
+                    textColorHex = activeBlock.textColorHex,
+                    alignment = activeBlock.alignment
+                )
+            }
+            level in 1..3 && activeBlock is EditableWordBlock.Paragraph -> {
+                blocks[activeIdx] = EditableWordBlock.Heading(
+                    uid = activeBlock.uid,
+                    level = level,
+                    text = activeBlock.text,
+                    fontFamily = activeBlock.fontFamily,
+                    fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f },
+                    bold = true,
+                    italic = activeBlock.italic,
+                    underline = activeBlock.underline,
+                    strikethrough = activeBlock.strikethrough,
+                    highlightHex = activeBlock.highlightHex,
+                    textColorHex = activeBlock.textColorHex,
+                    alignment = activeBlock.alignment
+                )
+            }
+            level in 1..3 && activeBlock is EditableWordBlock.Heading -> {
+                blocks[activeIdx] = activeBlock.copy(
+                    level = level,
+                    fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f }
+                )
+            }
+        }
     }
 
     val paperBg = if (paperMode) Color(0xFFFDFBFF) else MaterialTheme.colorScheme.surfaceContainerLow
     val paperInk = if (paperMode) Color(0xFF1B1528) else MaterialTheme.colorScheme.onSurface
     val paperMuted = if (paperMode) Color(0xFF6B6280) else MaterialTheme.colorScheme.onSurfaceVariant
 
-    val wordCount = blocks.sumOf { b ->
-        when (b) {
-            is EditableWordBlock.Heading -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-            is EditableWordBlock.Paragraph -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-            is EditableWordBlock.Table -> b.rows.flatten().sumOf { c -> c.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+    val wordCount = remember(blocks.toList()) {
+        blocks.sumOf { b ->
+            when (b) {
+                is EditableWordBlock.Heading -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                is EditableWordBlock.Paragraph -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+                is EditableWordBlock.Table -> b.rows.flatten().sumOf { c -> c.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+            }
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // WPS-style compact formatting ribbon
+        // PC-style compact rich formatting ribbon
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainer,
             tonalElevation = 1.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                item {
-                    Box {
-                        AssistChip(
-                            enabled = activeBlock is EditableWordBlock.Paragraph || activeBlock is EditableWordBlock.Heading,
-                            onClick = { showFontMenu = true },
-                            label = {
+            Column {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Heading / Paragraph Style Picker
+                    item {
+                        Box {
+                            AssistChip(
+                                enabled = isEditableText,
+                                onClick = { showStyleMenu = true },
+                                leadingIcon = { Icon(Icons.Rounded.Title, null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(currentStyleLabel, fontWeight = FontWeight.Bold) }
+                            )
+                            DropdownMenu(expanded = showStyleMenu, onDismissRequest = { showStyleMenu = false }) {
+                                listOf(0 to "Normal Text", 1 to "Heading 1 (Title)", 2 to "Heading 2 (Section)", 3 to "Heading 3 (Sub)").forEach { (lvl, lbl) ->
+                                    DropdownMenuItem(
+                                        text = { Text(lbl, fontWeight = if (lvl > 0) FontWeight.Bold else FontWeight.Normal) },
+                                        onClick = {
+                                            showStyleMenu = false
+                                            updateActiveHeadingLevel(lvl)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Font Family
+                    item {
+                        Box {
+                            AssistChip(
+                                enabled = isEditableText,
+                                onClick = { showFontMenu = true },
+                                label = {
+                                    Text(
+                                        text = currentFontName.substringBefore(' '),
+                                        fontFamily = composeFontFamilyForName(currentFontName),
+                                        maxLines = 1
+                                    )
+                                }
+                            )
+                            DropdownMenu(expanded = showFontMenu, onDismissRequest = { showFontMenu = false }) {
+                                WORD_FONT_FAMILIES.forEach { fontOpt ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = fontOpt,
+                                                fontFamily = composeFontFamilyForName(fontOpt),
+                                                fontWeight = if (fontOpt == currentFontName) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        trailingIcon = if (fontOpt == currentFontName) {
+                                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            showFontMenu = false
+                                            when (activeBlock) {
+                                                is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
+                                                is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
+                                                else -> Unit
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Exact Font Size − [number] +
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    enabled = isEditableText,
+                                    onClick = { updateActiveFontSize(currentFontSizeSp - 1f) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Remove, "Decrease font size", modifier = Modifier.size(16.dp))
+                                }
                                 Text(
-                                    text = currentFontName,
-                                    fontFamily = composeFontFamilyForName(currentFontName),
-                                    maxLines = 1
+                                    text = "${currentFontSizeSp.toInt()}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable(enabled = isEditableText) { showSizeDialog = true }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
                                 )
-                            }
-                        )
-                        DropdownMenu(
-                            expanded = showFontMenu,
-                            onDismissRequest = { showFontMenu = false }
-                        ) {
-                            WORD_FONT_FAMILIES.forEach { fontOpt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = fontOpt,
-                                            fontFamily = composeFontFamilyForName(fontOpt),
-                                            fontWeight = if (fontOpt == currentFontName) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    trailingIcon = if (fontOpt == currentFontName) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        showFontMenu = false
-                                        when (activeBlock) {
-                                            is EditableWordBlock.Paragraph ->
-                                                blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
-                                            is EditableWordBlock.Heading ->
-                                                blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
-                                            else -> Unit
-                                        }
-                                    }
-                                )
+                                IconButton(
+                                    enabled = isEditableText,
+                                    onClick = { updateActiveFontSize(currentFontSizeSp + 1f) },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Add, "Increase font size", modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
-                }
-                item {
-                    Box {
+                    // Bold
+                    item {
+                        FilterChip(
+                            selected = currentBold,
+                            enabled = isEditableText,
+                            onClick = {
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(bold = !activeBlock.bold)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(bold = !activeBlock.bold)
+                                    else -> Unit
+                                }
+                            },
+                            label = { Text("B", fontWeight = FontWeight.ExtraBold) }
+                        )
+                    }
+                    // Italic
+                    item {
+                        FilterChip(
+                            selected = currentItalic,
+                            enabled = isEditableText,
+                            onClick = {
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(italic = !activeBlock.italic)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(italic = !activeBlock.italic)
+                                    else -> Unit
+                                }
+                            },
+                            label = { Text("I", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                    // Underline
+                    item {
+                        FilterChip(
+                            selected = currentUnderline,
+                            enabled = isEditableText,
+                            onClick = {
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(underline = !activeBlock.underline)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(underline = !activeBlock.underline)
+                                    else -> Unit
+                                }
+                            },
+                            label = { Text("U", textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                    // Strikethrough
+                    item {
+                        FilterChip(
+                            selected = currentStrike,
+                            enabled = isEditableText,
+                            onClick = {
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(strikethrough = !activeBlock.strikethrough)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(strikethrough = !activeBlock.strikethrough)
+                                    else -> Unit
+                                }
+                            },
+                            label = { Icon(Icons.Rounded.FormatStrikethrough, "Strikethrough", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    // Highlight Background Color
+                    item {
+                        FilterChip(
+                            selected = showHighlightRow || currentHighlight != null,
+                            enabled = isEditableText,
+                            onClick = {
+                                showHighlightRow = !showHighlightRow
+                                if (showHighlightRow) showColorRow = false
+                            },
+                            label = {
+                                Icon(
+                                    Icons.Rounded.FormatColorFill,
+                                    "Text highlight background",
+                                    tint = parseHexColorOrNull(currentHighlight) ?: MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                    // Text Color
+                    item {
+                        FilterChip(
+                            selected = showColorRow || currentTextColor != null,
+                            enabled = isEditableText,
+                            onClick = {
+                                showColorRow = !showColorRow
+                                if (showColorRow) showHighlightRow = false
+                            },
+                            label = {
+                                Icon(
+                                    Icons.Rounded.FormatColorText,
+                                    "Text color",
+                                    tint = parseHexColorOrNull(currentTextColor) ?: MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                    // Alignment Cycle
+                    item {
                         AssistChip(
-                            enabled = activeBlock is EditableWordBlock.Paragraph || activeBlock is EditableWordBlock.Heading,
-                            onClick = { showSizeMenu = true },
-                            label = { Text("${currentFontSizeSp.toInt()} pt") }
-                        )
-                        DropdownMenu(
-                            expanded = showSizeMenu,
-                            onDismissRequest = { showSizeMenu = false }
-                        ) {
-                            WORD_FONT_SIZES_SP.forEach { sizeOpt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "${sizeOpt.toInt()} pt",
-                                            fontWeight = if (sizeOpt == currentFontSizeSp) FontWeight.Bold else FontWeight.Normal
-                                        )
+                            enabled = isEditableText,
+                            onClick = {
+                                val nextAlign = when (currentAlign.uppercase()) {
+                                    "LEFT" -> "CENTER"
+                                    "CENTER" -> "RIGHT"
+                                    else -> "LEFT"
+                                }
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(alignment = nextAlign)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(alignment = nextAlign)
+                                    else -> Unit
+                                }
+                            },
+                            label = {
+                                Icon(
+                                    imageVector = when (currentAlign.uppercase()) {
+                                        "CENTER" -> Icons.Rounded.FormatAlignCenter
+                                        "RIGHT" -> Icons.AutoMirrored.Rounded.FormatAlignRight
+                                        else -> Icons.AutoMirrored.Rounded.FormatAlignLeft
                                     },
-                                    trailingIcon = if (sizeOpt == currentFontSizeSp) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        showSizeMenu = false
+                                    contentDescription = "Cycle alignment ($currentAlign)",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                    // Bullet Toggle
+                    item {
+                        val isBullet = (activeBlock as? EditableWordBlock.Paragraph)?.isBullet == true
+                        FilterChip(
+                            selected = isBullet,
+                            enabled = activeBlock is EditableWordBlock.Paragraph,
+                            onClick = {
+                                if (activeBlock is EditableWordBlock.Paragraph) {
+                                    blocks[activeIdx] = activeBlock.copy(isBullet = !activeBlock.isBullet)
+                                }
+                            },
+                            label = { Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Toggle bullet", modifier = Modifier.size(16.dp)) }
+                        )
+                    }
+                    item {
+                        AssistChip(onClick = onAddHeading, label = { Text("+ Heading") })
+                    }
+                    item {
+                        AssistChip(onClick = onAddParagraph, label = { Text("+ Text") })
+                    }
+                    item {
+                        AssistChip(onClick = onAddBullet, label = { Text("+ Bullet") })
+                    }
+                    item {
+                        AssistChip(onClick = onAddTable, label = { Text("+ Table") })
+                    }
+                    item {
+                        FilterChip(
+                            selected = paperMode,
+                            onClick = { paperMode = !paperMode },
+                            label = { Text("Paper") },
+                            leadingIcon = { Icon(Icons.Rounded.LightMode, null, modifier = Modifier.size(15.dp)) }
+                        )
+                    }
+                }
+
+                // Inline Highlight Background Swatch Bar
+                if (showHighlightRow && isEditableText) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            Text("Highlight:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        items(WORD_HIGHLIGHT_SWATCHES) { (hex, label) ->
+                            val selected = currentHighlight == hex
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = parseHexColorOrNull(hex) ?: MaterialTheme.colorScheme.surfaceContainerHighest,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
                                         when (activeBlock) {
-                                            is EditableWordBlock.Paragraph ->
-                                                blocks[activeIdx] = activeBlock.copy(fontSizeSp = sizeOpt)
-                                            is EditableWordBlock.Heading ->
-                                                blocks[activeIdx] = activeBlock.copy(fontSizeSp = sizeOpt)
+                                            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(highlightHex = hex)
+                                            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(highlightHex = hex)
                                             else -> Unit
                                         }
                                     }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hex == null) MaterialTheme.colorScheme.onSurface else Color(0xFF1B1528),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
                         }
                     }
                 }
-                item {
-                    val isBold = (activeBlock as? EditableWordBlock.Paragraph)?.bold == true
-                    FilterChip(
-                        selected = isBold,
-                        enabled = activeBlock is EditableWordBlock.Paragraph,
-                        onClick = {
-                            if (activeBlock is EditableWordBlock.Paragraph) {
-                                blocks[activeIdx] = activeBlock.copy(bold = !activeBlock.bold)
+
+                // Inline Text Color Swatch Bar
+                if (showColorRow && isEditableText) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            Text("Text color:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        items(WORD_TEXT_COLOR_SWATCHES) { (hex, label) ->
+                            val selected = currentTextColor == hex
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = parseHexColorOrNull(hex) ?: MaterialTheme.colorScheme.surfaceContainerHighest,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        when (activeBlock) {
+                                            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(textColorHex = hex)
+                                            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(textColorHex = hex)
+                                            else -> Unit
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hex == null) MaterialTheme.colorScheme.onSurface else Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
                             }
-                        },
-                        label = { Text("B", fontWeight = FontWeight.ExtraBold) }
-                    )
-                }
-                item {
-                    val isItalic = (activeBlock as? EditableWordBlock.Paragraph)?.italic == true
-                    FilterChip(
-                        selected = isItalic,
-                        enabled = activeBlock is EditableWordBlock.Paragraph,
-                        onClick = {
-                            if (activeBlock is EditableWordBlock.Paragraph) {
-                                blocks[activeIdx] = activeBlock.copy(italic = !activeBlock.italic)
-                            }
-                        },
-                        label = { Text("I", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold) }
-                    )
-                }
-                item {
-                    val isUnder = (activeBlock as? EditableWordBlock.Paragraph)?.underline == true
-                    FilterChip(
-                        selected = isUnder,
-                        enabled = activeBlock is EditableWordBlock.Paragraph,
-                        onClick = {
-                            if (activeBlock is EditableWordBlock.Paragraph) {
-                                blocks[activeIdx] = activeBlock.copy(underline = !activeBlock.underline)
-                            }
-                        },
-                        label = { Text("U", textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Bold) }
-                    )
-                }
-                item {
-                    val isBullet = (activeBlock as? EditableWordBlock.Paragraph)?.isBullet == true
-                    FilterChip(
-                        selected = isBullet,
-                        enabled = activeBlock is EditableWordBlock.Paragraph,
-                        onClick = {
-                            if (activeBlock is EditableWordBlock.Paragraph) {
-                                blocks[activeIdx] = activeBlock.copy(isBullet = !activeBlock.isBullet)
-                            }
-                        },
-                        label = { Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Toggle bullet", modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = onAddHeading,
-                        label = { Text("+ H1/H2") },
-                        leadingIcon = { Icon(Icons.Rounded.Title, null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = onAddParagraph,
-                        label = { Text("+ Text") },
-                        leadingIcon = { Icon(Icons.Rounded.TextFields, null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = onAddBullet,
-                        label = { Text("+ Bullet") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = onAddTable,
-                        label = { Text("+ Table") },
-                        leadingIcon = { Icon(Icons.Rounded.TableChart, null, modifier = Modifier.size(16.dp)) }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = paperMode,
-                        onClick = { paperMode = !paperMode },
-                        label = { Text("Paper") },
-                        leadingIcon = { Icon(Icons.Rounded.LightMode, null, modifier = Modifier.size(15.dp)) }
-                    )
+                        }
+                    }
                 }
             }
         }
 
-        // Paper Sheet Container
+        // Exact Font Size Dialog
+        if (showSizeDialog && isEditableText) {
+            var sizeInput by remember(currentFontSizeSp) { mutableStateOf(currentFontSizeSp.toInt().toString()) }
+            AlertDialog(
+                onDismissRequest = { showSizeDialog = false },
+                title = { Text("Font size (pt)") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sizeInput,
+                            onValueChange = { raw -> sizeInput = raw.filter { it.isDigit() }.take(3) },
+                            singleLine = true,
+                            label = { Text("Enter size (8–96)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(WORD_FONT_SIZES_SP) { preset ->
+                                FilterChip(
+                                    selected = sizeInput.toFloatOrNull() == preset,
+                                    onClick = { sizeInput = preset.toInt().toString() },
+                                    label = { Text("${preset.toInt()}") }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        sizeInput.toFloatOrNull()?.let { updateActiveFontSize(it) }
+                        showSizeDialog = false
+                    }) { Text("Apply") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSizeDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        // Paper Sheet Container (low-elevation for smooth low-RAM scrolling)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = paperBg,
-                tonalElevation = 3.dp,
-                shadowElevation = 4.dp
+                tonalElevation = 1.dp,
+                shadowElevation = 1.dp
             ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(blocks, key = { _, b -> b.uid }) { idx, block ->
                         val isActive = block.uid == activeUid
@@ -349,27 +696,35 @@ fun WordBlockEditorBody(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (isActive) Color(0xFF6535CA).copy(alpha = 0.06f) else Color.Transparent
+                                    if (isActive) Color(0xFF6535CA).copy(alpha = 0.05f) else Color.Transparent
                                 )
                                 .clickable { activeUid = block.uid }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                .padding(horizontal = 4.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(if (block is EditableWordBlock.Table) 56.dp else 26.dp)
+                                    .height(if (block is EditableWordBlock.Table) 56.dp else 24.dp)
                                     .background(
                                         if (isActive) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         RoundedCornerShape(2.dp)
                                     )
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
                                 when (block) {
                                     is EditableWordBlock.Heading -> {
-                                        val hSize = (block.fontSizeSp ?: if (block.level == 1) 21f else 17f).sp
+                                        val hSize = (block.fontSizeSp ?: if (block.level == 1) 22f else 18f).sp
+                                        val hBg = parseHexColorOrNull(block.highlightHex)
+                                        val hColor = parseHexColorOrNull(block.textColorHex) ?: Color(0xFF4F2B9E)
+                                        val hDeco = when {
+                                            block.underline && block.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                                            block.underline -> TextDecoration.Underline
+                                            block.strikethrough -> TextDecoration.LineThrough
+                                            else -> TextDecoration.None
+                                        }
                                         BasicTextField(
                                             value = block.text,
                                             onValueChange = {
@@ -377,13 +732,21 @@ fun WordBlockEditorBody(
                                                 blocks[idx] = block.copy(text = it)
                                             },
                                             textStyle = TextStyle(
-                                                color = Color(0xFF4F2B9E),
+                                                color = hColor,
                                                 fontSize = hSize,
                                                 fontFamily = composeFontFamilyForName(block.fontFamily),
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = if (block.bold) FontWeight.Bold else FontWeight.Normal,
+                                                fontStyle = if (block.italic) FontStyle.Italic else FontStyle.Normal,
+                                                textDecoration = hDeco,
+                                                textAlign = composeTextAlign(block.alignment)
                                             ),
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (hBg != null) Modifier.background(hBg, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    else Modifier
+                                                ),
                                             decorationBox = { inner ->
                                                 if (block.text.isEmpty()) {
                                                     Text("Heading…", color = paperMuted, fontSize = hSize, fontWeight = FontWeight.Bold)
@@ -393,8 +756,21 @@ fun WordBlockEditorBody(
                                         )
                                     }
                                     is EditableWordBlock.Paragraph -> {
+                                        val pBg = parseHexColorOrNull(block.highlightHex)
+                                        val pColor = parseHexColorOrNull(block.textColorHex) ?: paperInk
+                                        val pDeco = when {
+                                            block.underline && block.strikethrough -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                                            block.underline -> TextDecoration.Underline
+                                            block.strikethrough -> TextDecoration.LineThrough
+                                            else -> TextDecoration.None
+                                        }
                                         Row(
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (pBg != null) Modifier.background(pBg, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    else Modifier
+                                                ),
                                             verticalAlignment = Alignment.Top
                                         ) {
                                             if (block.isBullet) {
@@ -412,19 +788,20 @@ fun WordBlockEditorBody(
                                                     blocks[idx] = block.copy(text = it)
                                                 },
                                                 textStyle = TextStyle(
-                                                    color = paperInk,
+                                                    color = pColor,
                                                     fontSize = block.fontSizeSp.sp,
-                                                    lineHeight = (block.fontSizeSp * 1.45f).sp,
+                                                    lineHeight = (block.fontSizeSp * 1.42f).sp,
                                                     fontFamily = composeFontFamilyForName(block.fontFamily),
                                                     fontWeight = if (block.bold) FontWeight.Bold else FontWeight.Normal,
                                                     fontStyle = if (block.italic) FontStyle.Italic else FontStyle.Normal,
-                                                    textDecoration = if (block.underline) TextDecoration.Underline else TextDecoration.None
+                                                    textDecoration = pDeco,
+                                                    textAlign = composeTextAlign(block.alignment)
                                                 ),
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 modifier = Modifier.weight(1f),
                                                 decorationBox = { inner ->
                                                     if (block.text.isEmpty()) {
-                                                        Text("Type paragraph…", color = paperMuted, fontSize = block.fontSizeSp.sp)
+                                                        Text("Type text here…", color = paperMuted, fontSize = block.fontSizeSp.sp)
                                                     }
                                                     inner()
                                                 }

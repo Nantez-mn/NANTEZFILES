@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -16,23 +21,32 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Draw
@@ -74,15 +88,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -121,8 +140,8 @@ enum class EditorKind(val defaultExt: String, val label: String) {
 }
 
 private enum class PdfToolMode {
-    DRAW_INK,
-    ADD_TEXT
+    ADD_TEXT,
+    DRAW_INK
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -208,6 +227,19 @@ fun DocumentEditorScreen(
     // Text state
     var rawTextContent by remember(activeFile?.id, activeKind, initialTemplateId) { mutableStateOf("") }
 
+    // PDF lazy loading state
+    val context = LocalContext.current
+    val isLowRamDevice = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        am?.isLowRamDevice == true ||
+            (am?.memoryClass ?: 256) <= 128 ||
+            (memInfo.totalMem in 1L..(2300L * 1024L * 1024L)) ||
+            Runtime.getRuntime().availableProcessors() <= 4
+    }
+    var localPdfFile by remember(activeFile?.id, activeKind) { mutableStateOf<File?>(null) }
+    var pdfTextLoaded by remember(activeFile?.id, activeKind) { mutableStateOf(false) }
+
     LaunchedEffect(activeFile?.id, activeKind, initialTemplateId) {
         isLoading = true
         when (activeKind) {
@@ -215,7 +247,8 @@ fun DocumentEditorScreen(
                 val loaded = withContext(Dispatchers.IO) {
                     if (activeFile != null) {
                         val local = fileRepository.resolveLocalTempCopy(activeFile)
-                        runCatching { DocumentEditorEngine.fromDocxBlocks(OoxmlBuilders.readDocx(local)) }
+                        // Skip extracting embedded images when editing text for instant open & lower RAM
+                        runCatching { DocumentEditorEngine.fromDocxBlocks(OoxmlBuilders.readDocx(local, includeImages = false)) }
                             .getOrDefault(emptyList())
                     } else if (initialTemplateId != null) {
                         DocumentTemplates.wordBlocksForTemplate(initialTemplateId)
@@ -228,34 +261,25 @@ fun DocumentEditorScreen(
                 nextBlockUid = (wordBlocks.maxOfOrNull { it.uid } ?: 1L) + 10L
             }
             EditorKind.PDF -> {
-                val (loadedPages, loadedText) = withContext(Dispatchers.IO) {
+                val (local, pageCount, firstPageBmp) = withContext(Dispatchers.IO) {
                     if (activeFile != null) {
-                        val local = fileRepository.resolveLocalTempCopy(activeFile)
-                        val bitmaps = runCatching { PdfEngine.renderPdfToBitmaps(local, scale = 1.4f, maxPages = 20) }
-                            .getOrDefault(emptyList())
-                        val pages = bitmaps.mapIndexed { idx, bmp -> EditablePdfPage(idx, bmp) }
-                        val extracted = runCatching { PdfEngine.extractPdfText(local) }.getOrDefault(emptyList())
-                        val blocks = if (extracted.isNotEmpty()) {
-                            buildList {
-                                add(EditableWordBlock.Heading(1L, 1, activeFile.name.substringBeforeLast('.')))
-                                extracted.forEachIndexed { idx, txt ->
-                                    add(EditableWordBlock.Paragraph(10L + idx, txt))
-                                }
-                            }
-                        } else emptyList()
-                        pages to blocks
-                    } else emptyList<EditablePdfPage>() to emptyList<EditableWordBlock>()
+                        val fileCopy = fileRepository.resolveLocalTempCopy(activeFile)
+                        val count = readPdfPageCountFast(fileCopy).coerceIn(1, if (isLowRamDevice) 25 else 50)
+                        val firstBmp = renderSinglePdfPageBitmap(fileCopy, 0, isLowRamDevice)
+                        Triple(fileCopy, count, firstBmp)
+                    } else {
+                        Triple(null, 1, null)
+                    }
                 }
+                localPdfFile = local
                 pdfPages.clear()
-                pdfPages.addAll(loadedPages.ifEmpty { listOf(EditablePdfPage(0, null)) })
-                pdfTextBlocks.clear()
-                if (loadedText.isNotEmpty()) {
-                    pdfTextBlocks.addAll(loadedText)
-                    nextBlockUid = (loadedText.maxOfOrNull { it.uid } ?: 10L) + 10L
-                } else {
-                    pdfTextBlocks.add(EditableWordBlock.Heading(1L, 1, fileName.substringBeforeLast('.')))
-                    pdfTextBlocks.add(EditableWordBlock.Paragraph(2L, "Write PDF body text here…"))
+                for (i in 0 until pageCount) {
+                    pdfPages.add(EditablePdfPage(i, if (i == 0) firstPageBmp else null))
                 }
+                pdfTextBlocks.clear()
+                pdfTextBlocks.add(EditableWordBlock.Heading(1L, 1, fileName.substringBeforeLast('.')))
+                pdfTextBlocks.add(EditableWordBlock.Paragraph(2L, ""))
+                pdfTextLoaded = activeFile == null
             }
             EditorKind.EXCEL -> {
                 val loaded = withContext(Dispatchers.IO) {
@@ -344,7 +368,40 @@ fun DocumentEditorScreen(
         stepBackOrExit()
     }
 
+    // Lazily extract PDF text only when the user opens Document Text mode (fast PDF startup!)
+    LaunchedEffect(activeKind, pdfEditorSubTab, localPdfFile, pdfTextLoaded) {
+        if (activeKind == EditorKind.PDF && pdfEditorSubTab == 1 && !pdfTextLoaded) {
+            val fileCopy = localPdfFile
+            if (fileCopy != null) {
+                val blocks = withContext(Dispatchers.IO) {
+                    val extracted = runCatching { PdfEngine.extractPdfText(fileCopy) }.getOrDefault(emptyList())
+                    if (extracted.isNotEmpty()) {
+                        buildList {
+                            add(EditableWordBlock.Heading(1L, 1, fileName.substringBeforeLast('.')))
+                            extracted.forEachIndexed { idx, txt ->
+                                val clean = txt.trim()
+                                if (clean.isNotEmpty()) {
+                                    add(EditableWordBlock.Paragraph(10L + idx, clean))
+                                }
+                            }
+                        }
+                    } else emptyList()
+                }
+                if (blocks.isNotEmpty()) {
+                    pdfTextBlocks.clear()
+                    pdfTextBlocks.addAll(blocks)
+                    nextBlockUid = (blocks.maxOfOrNull { it.uid } ?: 10L) + 10L
+                }
+            }
+            pdfTextLoaded = true
+        }
+    }
+
     Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
@@ -505,6 +562,8 @@ fun DocumentEditorScreen(
                         currentPageIndex = currentPdfPageIdx,
                         onPageIndexChange = { currentPdfPageIdx = it },
                         textBlocks = pdfTextBlocks,
+                        sourcePdfFile = localPdfFile,
+                        isLowRamDevice = isLowRamDevice,
                         onAddTextBlock = {
                             pdfTextBlocks.add(EditableWordBlock.Paragraph(nextBlockUid++, ""))
                         }
@@ -741,31 +800,72 @@ private fun PdfEditorBody(
     currentPageIndex: Int,
     onPageIndexChange: (Int) -> Unit,
     textBlocks: MutableList<EditableWordBlock>,
+    sourcePdfFile: File?,
+    isLowRamDevice: Boolean,
     onAddTextBlock: () -> Unit
 ) {
-    var toolMode by remember { mutableStateOf(PdfToolMode.DRAW_INK) }
-    var activeColorArgb by remember { mutableIntStateOf(AndroidColor.parseColor("#6535CA")) }
-    var pendingTapFraction by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var toolMode by remember { mutableStateOf(PdfToolMode.ADD_TEXT) }
+    var activeColorArgb by remember { mutableIntStateOf(AndroidColor.parseColor("#111111")) }
+    var activeFontSizeSp by remember { mutableIntStateOf(15) }
+    // Inline editing state: edit text right on the PDF page with NO popup dialog!
+    var editingPageIdx by remember { mutableStateOf<Int?>(null) }
+    var editingAnnotationId by remember { mutableStateOf<Long?>(null) }
+    var editingPos by remember { mutableStateOf(0.1f to 0.1f) }
+    var editingDraft by remember { mutableStateOf("") }
+    var activeStrokePageIdx by remember { mutableStateOf<Int?>(null) }
     var activeStrokePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val safeIndex = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+
+    fun commitInlineText() {
+        val pIdx = editingPageIdx ?: return
+        val page = pages.getOrNull(pIdx)
+        val trimmed = editingDraft.trim()
+        if (page != null) {
+            val existingId = editingAnnotationId
+            val updatedAnnotations = when {
+                existingId != null && trimmed.isNotEmpty() -> page.annotations.map {
+                    if (it.id == existingId) it.copy(text = trimmed, colorArgb = activeColorArgb, fontSizeSp = activeFontSizeSp.toFloat()) else it
+                }
+                existingId != null -> page.annotations.filterNot { it.id == existingId }
+                trimmed.isNotEmpty() -> page.annotations + PdfTextAnnotation(
+                    id = System.currentTimeMillis(),
+                    text = trimmed,
+                    xFraction = editingPos.first,
+                    yFraction = editingPos.second,
+                    colorArgb = activeColorArgb,
+                    fontSizeSp = activeFontSizeSp.toFloat()
+                )
+                else -> page.annotations
+            }
+            pages[pIdx] = page.copy(annotations = updatedAnnotations)
+        }
+        editingPageIdx = null
+        editingAnnotationId = null
+        editingDraft = ""
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 14.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilterChip(
                 selected = subTab == 0,
                 onClick = { onSubTabChange(0) },
-                label = { Text("Visual Pages & Ink") }
+                label = { Text("Scroll & Type Pages") }
             )
             FilterChip(
                 selected = subTab == 1,
-                onClick = { onSubTabChange(1) },
-                label = { Text("Edit Text Content") }
+                onClick = {
+                    commitInlineText()
+                    onSubTabChange(1)
+                },
+                label = { Text("Document Text") }
             )
         }
 
@@ -787,24 +887,32 @@ private fun PdfEditorBody(
                 }
             )
         } else if (pages.isNotEmpty()) {
-            val page = pages[safeIndex]
+            val activePage = pages[safeIndex]
 
+            // Quick jump page strip
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(pages.size) { idx ->
                     FilterChip(
                         selected = idx == safeIndex,
-                        onClick = { onPageIndexChange(idx) },
-                        label = { Text("Page ${idx + 1}") }
+                        onClick = {
+                            commitInlineText()
+                            onPageIndexChange(idx)
+                            scope.launch { listState.animateScrollToItem(idx) }
+                        },
+                        label = { Text("P${idx + 1}") }
                     )
                 }
                 item {
                     AssistChip(
                         onClick = {
+                            commitInlineText()
                             pages.add(EditablePdfPage(pages.size, null))
-                            onPageIndexChange(pages.lastIndex)
+                            val last = pages.lastIndex
+                            onPageIndexChange(last)
+                            scope.launch { listState.animateScrollToItem(last) }
                         },
                         label = { Text("+ Page") },
                         leadingIcon = { Icon(Icons.Rounded.Add, null, modifier = Modifier.size(16.dp)) }
@@ -812,37 +920,42 @@ private fun PdfEditorBody(
                 }
             }
 
+            // Compact inline PDF toolbar
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 item {
                     FilterChip(
-                        selected = toolMode == PdfToolMode.DRAW_INK,
-                        onClick = { toolMode = PdfToolMode.DRAW_INK },
-                        label = { Text("Draw Ink") },
-                        leadingIcon = { Icon(Icons.Rounded.Draw, null, modifier = Modifier.size(16.dp)) }
+                        selected = toolMode == PdfToolMode.ADD_TEXT,
+                        onClick = { toolMode = PdfToolMode.ADD_TEXT },
+                        label = { Text("Type Text") },
+                        leadingIcon = { Icon(Icons.Rounded.TextFields, null, modifier = Modifier.size(16.dp)) }
                     )
                 }
                 item {
                     FilterChip(
-                        selected = toolMode == PdfToolMode.ADD_TEXT,
-                        onClick = { toolMode = PdfToolMode.ADD_TEXT },
-                        label = { Text("Tap to Add Text") },
-                        leadingIcon = { Icon(Icons.Rounded.TextFields, null, modifier = Modifier.size(16.dp)) }
+                        selected = toolMode == PdfToolMode.DRAW_INK,
+                        onClick = {
+                            commitInlineText()
+                            toolMode = PdfToolMode.DRAW_INK
+                        },
+                        label = { Text("Draw Ink") },
+                        leadingIcon = { Icon(Icons.Rounded.Draw, null, modifier = Modifier.size(16.dp)) }
                     )
                 }
                 val palette = listOf(
+                    AndroidColor.parseColor("#111111"),
                     AndroidColor.parseColor("#6535CA"),
                     AndroidColor.parseColor("#E53935"),
-                    AndroidColor.parseColor("#111111"),
+                    AndroidColor.parseColor("#1565C0"),
                     AndroidColor.parseColor("#FBC02D")
                 )
                 items(palette) { argb ->
                     Surface(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .border(
                                 width = if (activeColorArgb == argb) 2.5.dp else 1.dp,
@@ -854,18 +967,25 @@ private fun PdfEditorBody(
                     ) {}
                 }
                 item {
+                    AssistChip(
+                        onClick = { activeFontSizeSp = (activeFontSizeSp + 2).let { if (it > 28) 12 else it } },
+                        label = { Text("${activeFontSizeSp}pt") }
+                    )
+                }
+                item {
                     IconButton(onClick = {
-                        pages[safeIndex] = page.copy(rotationDegrees = (page.rotationDegrees + 90) % 360)
+                        pages[safeIndex] = activePage.copy(rotationDegrees = (activePage.rotationDegrees + 90) % 360)
                     }) {
-                        Icon(Icons.Rounded.RotateRight, "Rotate page")
+                        Icon(Icons.Rounded.RotateRight, "Rotate current page")
                     }
                 }
                 item {
                     IconButton(onClick = {
-                        if (page.strokes.isNotEmpty()) {
-                            pages[safeIndex] = page.copy(strokes = page.strokes.dropLast(1))
-                        } else if (page.annotations.isNotEmpty()) {
-                            pages[safeIndex] = page.copy(annotations = page.annotations.dropLast(1))
+                        commitInlineText()
+                        if (activePage.strokes.isNotEmpty()) {
+                            pages[safeIndex] = activePage.copy(strokes = activePage.strokes.dropLast(1))
+                        } else if (activePage.annotations.isNotEmpty()) {
+                            pages[safeIndex] = activePage.copy(annotations = activePage.annotations.dropLast(1))
                         }
                     }) {
                         Icon(Icons.AutoMirrored.Rounded.Undo, "Undo last")
@@ -874,154 +994,309 @@ private fun PdfEditorBody(
                 if (pages.size > 1) {
                     item {
                         IconButton(onClick = {
+                            commitInlineText()
                             pages.removeAt(safeIndex)
                             onPageIndexChange((safeIndex - 1).coerceAtLeast(0))
                         }) {
-                            Icon(Icons.Rounded.Delete, "Delete page", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, "Delete current page", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
             }
 
-            Box(
+            if (toolMode == PdfToolMode.ADD_TEXT && editingPageIdx == null) {
+                Text(
+                    text = "Tap anywhere on a page below to type directly · scroll freely down all pages",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+
+            // Continuous vertically scrollable stack of PDF pages with lazy page rendering
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .aspectRatio(595f / 842f)
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                        .pointerInput(safeIndex, toolMode, activeColorArgb) {
-                            if (toolMode == PdfToolMode.ADD_TEXT) {
-                                detectTapGestures { offset ->
-                                    val xf = (offset.x / size.width.toFloat()).coerceIn(0.05f, 0.85f)
-                                    val yf = (offset.y / size.height.toFloat()).coerceIn(0.05f, 0.90f)
-                                    pendingTapFraction = xf to yf
+                itemsIndexed(pages, key = { idx, p -> "${p.pageIndex}_$idx" }) { pageIdx, page ->
+                    // Lazy render this page's bitmap only when it enters the viewport
+                    LaunchedEffect(sourcePdfFile, page.pageIndex, page.backgroundBitmap == null) {
+                        val fileCopy = sourcePdfFile
+                        if (fileCopy != null && page.backgroundBitmap == null && page.pageIndex >= 0) {
+                            val bmp = withContext(Dispatchers.IO) {
+                                renderSinglePdfPageBitmap(fileCopy, page.pageIndex, isLowRamDevice)
+                            }
+                            if (bmp != null && pageIdx < pages.size) {
+                                val current = pages[pageIdx]
+                                if (current.backgroundBitmap == null) {
+                                    pages[pageIdx] = current.copy(backgroundBitmap = bmp)
                                 }
-                            } else {
-                                detectDragGestures(
-                                    onDragStart = { start ->
-                                        val xf = (start.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                        val yf = (start.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                        activeStrokePoints = listOf(xf to yf)
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        val xf = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                        val yf = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                        activeStrokePoints = activeStrokePoints + (xf to yf)
-                                    },
-                                    onDragEnd = {
-                                        if (activeStrokePoints.size >= 2) {
-                                            val current = pages[safeIndex]
-                                            pages[safeIndex] = current.copy(
-                                                strokes = current.strokes + PdfInkStroke(
-                                                    points = activeStrokePoints,
-                                                    colorArgb = activeColorArgb,
-                                                    strokeWidth = 4.5f
-                                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Page ${pageIdx + 1} of ${pages.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (pageIdx == safeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (pageIdx == safeIndex) FontWeight.Bold else FontWeight.Normal
+                            )
+                            if (page.annotations.isNotEmpty() || page.strokes.isNotEmpty()) {
+                                Text(
+                                    text = "${page.annotations.size} text · ${page.strokes.size} ink",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(595f / 842f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .border(
+                                    width = if (pageIdx == safeIndex) 1.5.dp else 1.dp,
+                                    color = if (pageIdx == safeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .pointerInput(pageIdx, toolMode, activeColorArgb) {
+                                    if (toolMode == PdfToolMode.ADD_TEXT) {
+                                        detectTapGestures { offset ->
+                                            commitInlineText()
+                                            onPageIndexChange(pageIdx)
+                                            val xf = (offset.x / size.width.toFloat()).coerceIn(0.03f, 0.78f)
+                                            val yf = (offset.y / size.height.toFloat()).coerceIn(0.03f, 0.88f)
+                                            editingPageIdx = pageIdx
+                                            editingAnnotationId = null
+                                            editingPos = xf to yf
+                                            editingDraft = ""
+                                        }
+                                    } else {
+                                        detectDragGestures(
+                                            onDragStart = { start ->
+                                                onPageIndexChange(pageIdx)
+                                                activeStrokePageIdx = pageIdx
+                                                val xf = (start.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                val yf = (start.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                                activeStrokePoints = listOf(xf to yf)
+                                            },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                val xf = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                val yf = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                                activeStrokePoints = activeStrokePoints + (xf to yf)
+                                            },
+                                            onDragEnd = {
+                                                if (activeStrokePoints.size >= 2 && pageIdx < pages.size) {
+                                                    val current = pages[pageIdx]
+                                                    pages[pageIdx] = current.copy(
+                                                        strokes = current.strokes + PdfInkStroke(
+                                                            points = activeStrokePoints,
+                                                            colorArgb = activeColorArgb,
+                                                            strokeWidth = 4.5f
+                                                        )
+                                                    )
+                                                }
+                                                activeStrokePoints = emptyList()
+                                                activeStrokePageIdx = null
+                                            }
+                                        )
+                                    }
+                                }
+                        ) {
+                            page.backgroundBitmap?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "PDF Page ${pageIdx + 1}",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val drawList = if (activeStrokePageIdx == pageIdx && activeStrokePoints.size >= 2) {
+                                    page.strokes + PdfInkStroke(activeStrokePoints, activeColorArgb, 4.5f)
+                                } else {
+                                    page.strokes
+                                }
+                                drawList.forEach { stroke ->
+                                    if (stroke.points.size >= 2) {
+                                        val path = Path()
+                                        val first = stroke.points.first()
+                                        path.moveTo(first.first * size.width, first.second * size.height)
+                                        for (i in 1 until stroke.points.size) {
+                                            val pt = stroke.points[i]
+                                            path.lineTo(pt.first * size.width, pt.second * size.height)
+                                        }
+                                        drawPath(
+                                            path = path,
+                                            color = Color(stroke.colorArgb),
+                                            style = Stroke(width = stroke.strokeWidth * 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        )
+                                    }
+                                }
+                            }
+
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val wPx = constraints.maxWidth.toFloat()
+                                val hPx = constraints.maxHeight.toFloat()
+
+                                // Render committed text annotations (hide the one currently open inline to prevent double letters)
+                                page.annotations.forEach { note ->
+                                    if (editingPageIdx == pageIdx && editingAnnotationId == note.id) return@forEach
+                                    Text(
+                                        text = note.text,
+                                        color = Color(note.colorArgb),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = (note.fontSizeSp * 0.85f).sp,
+                                        modifier = Modifier
+                                            .offset {
+                                                IntOffset((note.xFraction * wPx).roundToInt(), (note.yFraction * hPx).roundToInt())
+                                            }
+                                            .clickable {
+                                                commitInlineText()
+                                                onPageIndexChange(pageIdx)
+                                                editingPageIdx = pageIdx
+                                                editingAnnotationId = note.id
+                                                editingPos = note.xFraction to note.yFraction
+                                                editingDraft = note.text
+                                                activeColorArgb = note.colorArgb
+                                                activeFontSizeSp = note.fontSizeSp.roundToInt().coerceIn(10, 36)
+                                            }
+                                    )
+                                }
+
+                                // Direct inline typing cursor right at the tapped position (no popup AlertDialog!)
+                                if (editingPageIdx == pageIdx) {
+                                    val focusRequester = remember(pageIdx, editingAnnotationId, editingPos) { FocusRequester() }
+                                    LaunchedEffect(pageIdx, editingAnnotationId, editingPos) {
+                                        runCatching { focusRequester.requestFocus() }
+                                    }
+                                    Column(
+                                        modifier = Modifier.offset {
+                                            IntOffset(
+                                                (editingPos.first * wPx).roundToInt().coerceIn(4, (wPx - 160f).toInt().coerceAtLeast(4)),
+                                                (editingPos.second * hPx).roundToInt().coerceIn(4, (hPx - 64f).toInt().coerceAtLeast(4))
                                             )
                                         }
-                                        activeStrokePoints = emptyList()
+                                    ) {
+                                        BasicTextField(
+                                            value = editingDraft,
+                                            onValueChange = { editingDraft = it },
+                                            textStyle = TextStyle(
+                                                color = Color(activeColorArgb),
+                                                fontSize = (activeFontSizeSp * 0.88f).sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier
+                                                .widthIn(min = 120.dp, max = 260.dp)
+                                                .background(Color.White.copy(alpha = 0.92f), RoundedCornerShape(4.dp))
+                                                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                .focusRequester(focusRequester),
+                                            decorationBox = { inner ->
+                                                if (editingDraft.isEmpty()) {
+                                                    Text("Type here…", color = Color.Gray, fontSize = 13.sp)
+                                                }
+                                                inner()
+                                            }
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { commitInlineText() }
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Check,
+                                                    contentDescription = "Keep text",
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .padding(5.dp)
+                                                        .size(16.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0xFFD32F2F),
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        editingDraft = ""
+                                                        commitInlineText()
+                                                    }
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Remove text",
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .padding(5.dp)
+                                                        .size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                )
-                            }
-                        }
-                ) {
-                    page.backgroundBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "PDF Page ${safeIndex + 1}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val drawList = if (activeStrokePoints.size >= 2) {
-                            page.strokes + PdfInkStroke(activeStrokePoints, activeColorArgb, 4.5f)
-                        } else {
-                            page.strokes
-                        }
-                        drawList.forEach { stroke ->
-                            if (stroke.points.size >= 2) {
-                                val path = Path()
-                                val first = stroke.points.first()
-                                path.moveTo(first.first * size.width, first.second * size.height)
-                                for (i in 1 until stroke.points.size) {
-                                    val pt = stroke.points[i]
-                                    path.lineTo(pt.first * size.width, pt.second * size.height)
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = Color(stroke.colorArgb),
-                                    style = Stroke(width = stroke.strokeWidth * 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
                             }
-                        }
-                    }
-
-                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val wPx = constraints.maxWidth.toFloat()
-                        val hPx = constraints.maxHeight.toFloat()
-                        page.annotations.forEach { note ->
-                            Text(
-                                text = note.text,
-                                color = Color(note.colorArgb),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = (note.fontSizeSp * 0.85f).sp,
-                                modifier = Modifier.offset {
-                                    IntOffset((note.xFraction * wPx).roundToInt(), (note.yFraction * hPx).roundToInt())
-                                }
-                            )
                         }
                     }
                 }
             }
         }
     }
-
-    pendingTapFraction?.let { (xf, yf) ->
-        var noteText by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pendingTapFraction = null },
-            title = { Text("Add text to PDF page") },
-            text = {
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    label = { Text("Annotation text") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (noteText.isNotBlank()) {
-                            val current = pages[safeIndex]
-                            pages[safeIndex] = current.copy(
-                                annotations = current.annotations + PdfTextAnnotation(
-                                    id = System.currentTimeMillis(),
-                                    text = noteText,
-                                    xFraction = xf,
-                                    yFraction = yf,
-                                    colorArgb = activeColorArgb
-                                )
-                            )
-                        }
-                        pendingTapFraction = null
-                    }
-                ) { Text("Place Text") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingTapFraction = null }) { Text("Cancel") }
-            }
-        )
-    }
 }
+
+private fun readPdfPageCountFast(pdfFile: File): Int = runCatching {
+    ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        PdfRenderer(pfd).use { it.pageCount }
+    }
+}.getOrDefault(1)
+
+private fun renderSinglePdfPageBitmap(pdfFile: File, pageIndex: Int, lowRam: Boolean): Bitmap? = runCatching {
+    val maxW = if (lowRam) 780 else 1120
+    val maxH = if (lowRam) 1100 else 1580
+    val scale = if (lowRam) 1.0f else 1.25f
+    ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        PdfRenderer(pfd).use { renderer ->
+            if (pageIndex !in 0 until renderer.pageCount) return@use null
+            renderer.openPage(pageIndex).use { page ->
+                val w = (page.width * scale).toInt().coerceIn(320, maxW)
+                val h = (page.height * scale).toInt().coerceIn(320, maxH)
+                val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                argb.eraseColor(AndroidColor.WHITE)
+                page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                if (lowRam) {
+                    val compact = argb.copy(Bitmap.Config.RGB_565, false)
+                    if (compact != null) {
+                        argb.recycle()
+                        compact
+                    } else argb
+                } else argb
+            }
+        }
+    }
+}.getOrNull()

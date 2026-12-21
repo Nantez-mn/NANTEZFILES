@@ -39,14 +39,17 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -57,7 +60,9 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.SecondaryTabRow
@@ -184,13 +189,15 @@ fun FileBrowserScreen(
     var pendingTransferFolderFiles by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
     var pendingBatchPlaylistTracks by remember { mutableStateOf<List<ManagedFile>?>(null) }
 
-    // Inline Search + Grid vs Align + Video Category Chips + Audio Playlists
+    // Inline Search + Grid vs Align + Media/Document Category Chips + Audio Playlists
     var browserQuery by rememberSaveable(scopeKeyTag) { mutableStateOf("") }
     val defaultGrid = scope is BrowserScope.Category && (scope.category == FileCategory.VIDEOS || scope.category == FileCategory.IMAGES)
     var isGridView by remember(scope) { mutableStateOf(initialIsGrid ?: defaultGrid) }
     val isAudioCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.AUDIO
     val isVideoCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.VIDEOS
     val isImageCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.IMAGES
+    val isDocumentCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.DOCUMENTS
+    var selectedDocType by rememberSaveable(scopeKeyTag) { mutableStateOf(DocumentTypeFilter.ALL.label) }
     var selectedFolderCategory by rememberSaveable(scopeKeyTag) { mutableStateOf("All") }
     var audioSectionTab by rememberSaveable(scopeKeyTag) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
     var openedPlaylistId by rememberSaveable(scopeKeyTag) { mutableStateOf<String?>(null) }
@@ -205,7 +212,8 @@ fun FileBrowserScreen(
             uiState.selectedIds.isNotEmpty() -> onClearSelection()
             isAudioCategoryScreen && openedPlaylistId != null -> openedPlaylistId = null
             isAudioCategoryScreen && audioSectionTab == 1 -> audioSectionTab = 0
-            (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All" -> selectedFolderCategory = "All"
+            (isVideoCategoryScreen || isImageCategoryScreen || isDocumentCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All" -> selectedFolderCategory = "All"
+            isDocumentCategoryScreen && selectedDocType != DocumentTypeFilter.ALL.label -> selectedDocType = DocumentTypeFilter.ALL.label
             browserQuery.isNotEmpty() -> browserQuery = ""
             scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty() -> {
                 currentRelDir = currentRelDir.substringBeforeLast('/', "")
@@ -218,7 +226,8 @@ fun FileBrowserScreen(
         enabled = showSortMenu ||
             uiState.selectedIds.isNotEmpty() ||
             (isAudioCategoryScreen && (openedPlaylistId != null || audioSectionTab == 1)) ||
-            ((isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All") ||
+            ((isVideoCategoryScreen || isImageCategoryScreen || isDocumentCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) && selectedFolderCategory != "All") ||
+            (isDocumentCategoryScreen && selectedDocType != DocumentTypeFilter.ALL.label) ||
             browserQuery.isNotEmpty() ||
             (scope is BrowserScope.InternalStorage && currentRelDir.isNotEmpty())
     ) {
@@ -247,24 +256,65 @@ fun FileBrowserScreen(
         FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
     }
 
-    val mediaFolderCategories = remember(baseFiles, isVideoCategoryScreen, isImageCategoryScreen, isAudioCategoryScreen) {
-        if (isVideoCategoryScreen || isImageCategoryScreen || isAudioCategoryScreen) {
-            buildFolderChipsPermanentAllSortedByRecent(baseFiles)
+    val docTypeCounts = remember(baseFiles, isDocumentCategoryScreen) {
+        if (!isDocumentCategoryScreen) {
+            emptyMap()
         } else {
-            emptyList()
+            val counts = HashMap<String, Int>(DocumentTypeFilter.entries.size)
+            counts[DocumentTypeFilter.ALL.label] = baseFiles.size
+            for (file in baseFiles) {
+                val type = DocumentTypeFilter.classify(file.extension)
+                if (type != DocumentTypeFilter.ALL) {
+                    counts[type.label] = (counts[type.label] ?: 0) + 1
+                }
+            }
+            counts
         }
     }
 
-    val showFolderFilterChips = (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
-        mediaFolderCategories.isNotEmpty()
-
-    val displayedFiles = remember(baseFiles, browserQuery, selectedFolderCategory, isVideoCategoryScreen, isImageCategoryScreen, isAudioCategoryScreen, audioSectionTab) {
-        val applyFolderFilter = (isVideoCategoryScreen || isImageCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
-            selectedFolderCategory != "All"
-        val byFolderCategory = if (!applyFolderFilter) {
+    val docTypeFilteredFiles = remember(baseFiles, isDocumentCategoryScreen, selectedDocType) {
+        if (!isDocumentCategoryScreen || selectedDocType == DocumentTypeFilter.ALL.label) {
             baseFiles
         } else {
-            baseFiles.filter { file ->
+            val filter = DocumentTypeFilter.fromLabel(selectedDocType)
+            baseFiles.filter { filter.matches(it.extension) }
+        }
+    }
+
+    val mediaFolderCategories = remember(
+        baseFiles,
+        docTypeFilteredFiles,
+        isVideoCategoryScreen,
+        isImageCategoryScreen,
+        isAudioCategoryScreen,
+        isDocumentCategoryScreen
+    ) {
+        when {
+            isDocumentCategoryScreen -> buildFolderChipsPermanentAllSortedByRecent(docTypeFilteredFiles)
+            isVideoCategoryScreen || isImageCategoryScreen || isAudioCategoryScreen -> buildFolderChipsPermanentAllSortedByRecent(baseFiles)
+            else -> emptyList()
+        }
+    }
+
+    val showFolderFilterChips = (isVideoCategoryScreen || isImageCategoryScreen || isDocumentCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
+        mediaFolderCategories.isNotEmpty()
+
+    val displayedFiles = remember(
+        docTypeFilteredFiles,
+        browserQuery,
+        selectedFolderCategory,
+        isVideoCategoryScreen,
+        isImageCategoryScreen,
+        isAudioCategoryScreen,
+        isDocumentCategoryScreen,
+        audioSectionTab
+    ) {
+        val applyFolderFilter = (isVideoCategoryScreen || isImageCategoryScreen || isDocumentCategoryScreen || (isAudioCategoryScreen && audioSectionTab == 0)) &&
+            selectedFolderCategory != "All"
+        val byFolderCategory = if (!applyFolderFilter) {
+            docTypeFilteredFiles
+        } else {
+            docTypeFilteredFiles.filter { file ->
                 val folderName = file.parentFolder.trim().ifBlank { "Internal" }
                 folderName.equals(selectedFolderCategory, ignoreCase = true)
             }
@@ -277,6 +327,10 @@ fun FileBrowserScreen(
                     it.extension.contains(q, ignoreCase = true)
             }
         }
+    }
+
+    val displayedTotalBytes = remember(displayedFiles, isDocumentCategoryScreen) {
+        if (isDocumentCategoryScreen) displayedFiles.sumOf { it.sizeBytes } else 0L
     }
 
     var diskDirectories by remember(scope, currentRelDir) { mutableStateOf<List<FolderItem>>(emptyList()) }
@@ -444,7 +498,11 @@ fun FileBrowserScreen(
                         Column {
                             Text(title, style = MaterialTheme.typography.titleLarge)
                             Text(
-                                text = "${displayedFiles.size} file(s)",
+                                text = if (isDocumentCategoryScreen) {
+                                    "${displayedFiles.size} doc(s) · ${FileUtils.formatFileSize(displayedTotalBytes)}"
+                                } else {
+                                    "${displayedFiles.size} file(s)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -550,6 +608,7 @@ fun FileBrowserScreen(
                     placeholder = {
                         Text(
                             when {
+                                isDocumentCategoryScreen -> "Search documents by name, type, or folder…"
                                 isVideoCategoryScreen -> "Search videos by name or folder…"
                                 isImageCategoryScreen -> "Search images by name or folder…"
                                 else -> "Search in $title…"
@@ -573,17 +632,50 @@ fun FileBrowserScreen(
                 )
             }
 
-            // Pinned Auto-detected top folders / category filter chips for Videos, Images, and Audio (All first, rest by lastModified)
+            // Pinned Document type pills (All, PDF, Word, Excel, Slides, Text, LaTeX) with live counts
+            if (isDocumentCategoryScreen) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("documents_type_filter_row")
+                ) {
+                    items(DocumentTypeFilter.entries, key = { it.label }) { docType ->
+                        val count = docTypeCounts[docType.label] ?: 0
+                        val selected = selectedDocType == docType.label
+                        DocumentTypePill(
+                            type = docType,
+                            count = count,
+                            selected = selected,
+                            onClick = {
+                                selectedDocType = docType.label
+                                selectedFolderCategory = "All"
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Pinned Auto-detected top folders / category filter chips for Videos, Images, Audio, and Documents (All first, rest by lastModified)
             if (showFolderFilterChips) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("folder_filter_row")
                 ) {
                     items(mediaFolderCategories, key = { it }) { cat ->
                         FilterChip(
                             selected = selectedFolderCategory == cat,
                             onClick = { selectedFolderCategory = cat },
-                            label = { Text(cat) }
+                            label = { Text(cat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = if (isDocumentCategoryScreen && cat != "All") {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null
                         )
                     }
                 }
@@ -633,7 +725,11 @@ fun FileBrowserScreen(
                 ) {
 
             if (subDirectories.isNotEmpty()) {
-                items(subDirectories, key = { "dir_${it.absolutePath}" }) { folder ->
+                items(
+                    items = subDirectories,
+                    key = { "dir_${it.absolutePath}" },
+                    contentType = { "folder_row" }
+                ) { folder ->
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -916,7 +1012,11 @@ fun FileBrowserScreen(
                     }
                 }
             } else if (isGridView) {
-                items(chunkedGridRows, key = { row -> row.joinToString("|") { it.id } }) { rowFiles ->
+                items(
+                    items = chunkedGridRows,
+                    key = { row -> row.joinToString("|") { it.id } },
+                    contentType = { "grid_row" }
+                ) { rowFiles ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(if (gridColumns == 4) 6.dp else 10.dp)
@@ -971,7 +1071,11 @@ fun FileBrowserScreen(
                     }
                 }
             } else {
-                items(displayedFiles, key = { it.id }) { file ->
+                items(
+                    items = displayedFiles,
+                    key = { it.id },
+                    contentType = { "file_row" }
+                ) { file ->
                     val selected = uiState.selectedIds.contains(file.id)
                     val isActiveTrack = file.id == activeAudioId
                     ManagedFileRow(
@@ -1644,6 +1748,115 @@ private fun FastScrollEdgeBar(
     }
 }
 
+internal enum class DocumentTypeFilter(
+    val label: String,
+    val extensions: Set<String>
+) {
+    ALL("All", emptySet()),
+    PDF("PDF", setOf("pdf")),
+    WORD("Word", setOf("doc", "docx", "rtf", "odt")),
+    EXCEL("Excel", setOf("xls", "xlsx", "csv", "ods")),
+    SLIDES("Slides", setOf("ppt", "pptx", "odp")),
+    TEXT("Text", setOf("txt", "md", "log", "json", "xml", "html", "htm", "yaml", "yml", "ini", "epub")),
+    LATEX("LaTeX", setOf("tex", "bib", "sty", "cls"));
+
+    fun matches(extension: String): Boolean {
+        if (this == ALL) return true
+        return extension.trim().lowercase() in extensions
+    }
+
+    companion object {
+        fun fromLabel(label: String): DocumentTypeFilter =
+            entries.firstOrNull { it.label.equals(label, ignoreCase = true) } ?: ALL
+
+        fun classify(extension: String): DocumentTypeFilter {
+            val ext = extension.trim().lowercase()
+            return entries.firstOrNull { it != ALL && ext in it.extensions } ?: ALL
+        }
+    }
+}
+
+@Composable
+private fun DocumentTypePill(
+    type: DocumentTypeFilter,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val icon = when (type) {
+        DocumentTypeFilter.ALL -> Icons.Rounded.Description
+        DocumentTypeFilter.PDF -> Icons.Rounded.PictureAsPdf
+        DocumentTypeFilter.WORD -> Icons.Rounded.Article
+        DocumentTypeFilter.EXCEL -> Icons.Rounded.TableChart
+        DocumentTypeFilter.SLIDES -> Icons.Rounded.Slideshow
+        DocumentTypeFilter.TEXT -> Icons.Rounded.Description
+        DocumentTypeFilter.LATEX -> Icons.Rounded.Functions
+    }
+    val containerColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val badgeColor = when {
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val badgeTextColor = when {
+        selected -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = if (selected) {
+            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+        } else {
+            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        },
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("doc_type_chip_${type.label.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = type.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1
+            )
+            Surface(
+                shape = CircleShape,
+                color = badgeColor
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = badgeTextColor,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
 internal fun buildFolderChipsPermanentAllSortedByRecent(files: List<ManagedFile>): List<String> {
     if (files.isEmpty()) return listOf("All")
     val latestByKey = LinkedHashMap<String, Pair<String, Long>>()
@@ -1663,4 +1876,3 @@ internal fun buildFolderChipsPermanentAllSortedByRecent(files: List<ManagedFile>
         .map { it.first }
     return listOf("All") + orderedFolders
 }
-

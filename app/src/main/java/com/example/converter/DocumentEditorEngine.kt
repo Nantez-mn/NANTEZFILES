@@ -45,7 +45,14 @@ sealed interface EditableWordBlock {
         val level: Int,
         val text: String,
         val fontFamily: String = "Calibri",
-        val fontSizeSp: Float? = null
+        val fontSizeSp: Float? = null,
+        val bold: Boolean = true,
+        val italic: Boolean = false,
+        val underline: Boolean = false,
+        val strikethrough: Boolean = false,
+        val highlightHex: String? = null,
+        val textColorHex: String? = null,
+        val alignment: String = "LEFT"
     ) : EditableWordBlock
 
     data class Paragraph(
@@ -56,7 +63,11 @@ sealed interface EditableWordBlock {
         val underline: Boolean = false,
         val isBullet: Boolean = false,
         val fontFamily: String = "Calibri",
-        val fontSizeSp: Float = 15f
+        val fontSizeSp: Float = 15f,
+        val strikethrough: Boolean = false,
+        val highlightHex: String? = null,
+        val textColorHex: String? = null,
+        val alignment: String = "LEFT"
     ) : EditableWordBlock
 
     data class Table(
@@ -74,7 +85,10 @@ object DocumentEditorEngine {
                     level = b.level,
                     text = b.text,
                     fontFamily = b.fontFamily,
-                    fontSizeSp = b.fontSizeSp
+                    fontSizeSp = b.fontSizeSp,
+                    alignment = b.alignment,
+                    highlightHex = b.highlightHex,
+                    textColorHex = b.textColorHex
                 )
                 is EditableWordBlock.Paragraph -> DocxBlock.Paragraph(
                     runs = listOf(
@@ -85,10 +99,14 @@ object DocumentEditorEngine {
                             underline = b.underline,
                             isCode = b.fontFamily.equals("Courier New", ignoreCase = true),
                             fontFamily = b.fontFamily,
-                            fontSizeSp = b.fontSizeSp
+                            fontSizeSp = b.fontSizeSp,
+                            strikethrough = b.strikethrough,
+                            highlightHex = b.highlightHex,
+                            textColorHex = b.textColorHex
                         )
                     ),
-                    isBullet = b.isBullet
+                    isBullet = b.isBullet,
+                    alignment = b.alignment
                 )
                 is EditableWordBlock.Table -> DocxBlock.Table(b.rows)
             }
@@ -106,7 +124,10 @@ object DocumentEditorEngine {
                         level = b.level,
                         text = b.text,
                         fontFamily = b.fontFamily,
-                        fontSizeSp = b.fontSizeSp
+                        fontSizeSp = b.fontSizeSp,
+                        alignment = b.alignment,
+                        highlightHex = b.highlightHex,
+                        textColorHex = b.textColorHex
                     )
                 )
                 is DocxBlock.Paragraph -> {
@@ -114,8 +135,11 @@ object DocumentEditorEngine {
                     val allBold = b.runs.isNotEmpty() && b.runs.all { it.bold }
                     val allItalic = b.runs.isNotEmpty() && b.runs.all { it.italic }
                     val allUnderline = b.runs.isNotEmpty() && b.runs.all { it.underline }
+                    val allStrike = b.runs.isNotEmpty() && b.runs.all { it.strikethrough }
                     val firstFont = b.runs.firstOrNull()?.fontFamily ?: "Calibri"
                     val firstSize = b.runs.firstOrNull()?.fontSizeSp ?: 15f
+                    val firstHighlight = b.runs.firstOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
+                    val firstColor = b.runs.firstOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
                     out.add(
                         EditableWordBlock.Paragraph(
                             uid = nextId++,
@@ -125,7 +149,11 @@ object DocumentEditorEngine {
                             underline = allUnderline,
                             isBullet = b.isBullet,
                             fontFamily = firstFont,
-                            fontSizeSp = firstSize
+                            fontSizeSp = firstSize,
+                            strikethrough = allStrike,
+                            highlightHex = firstHighlight,
+                            textColorHex = firstColor,
+                            alignment = b.alignment
                         )
                     )
                 }

@@ -14,13 +14,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -77,8 +78,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.model.ManagedFile
 import com.example.util.FileUtils
 import kotlinx.coroutines.Dispatchers
@@ -148,10 +147,19 @@ fun ImageEditorModal(
     var previewBmp by remember(file.id) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(file.id) { mutableStateOf(true) }
 
+    val isLowRam = remember(context) {
+        val am = context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+        am?.isLowRamDevice == true ||
+            (am?.memoryClass ?: 256) <= 128 ||
+            (memInfo.totalMem in 1L..(2300L * 1024L * 1024L)) ||
+            Runtime.getRuntime().availableProcessors() <= 4
+    }
+
     LaunchedEffect(file.id) {
         isLoading = true
         val bmp = withContext(Dispatchers.IO) {
-            decodeBoundedPreviewBitmap(context, file, maxDim = 960)
+            decodeBoundedPreviewBitmap(context, file, maxDim = if (isLowRam) 680 else 960)
         }
         previewBmp = bmp
         isLoading = false
@@ -185,18 +193,19 @@ fun ImageEditorModal(
 
     BackHandler(enabled = !isSaving) { onDismiss() }
 
-    Dialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    // Inline full-screen overlay instead of Dialog so bottom controls stay pinned above the nav bar on One UI.
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(enabled = false) {},
+        color = MaterialTheme.colorScheme.background
     ) {
         Scaffold(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+            modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopAppBar(
-                    modifier = Modifier.statusBarsPadding(),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     navigationIcon = {
                         IconButton(onClick = onDismiss, enabled = !isSaving) {
@@ -251,8 +260,7 @@ fun ImageEditorModal(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .navigationBarsPadding(),
+                    .padding(innerPadding),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 // Live Preview Stage with Before/After toggle
@@ -430,7 +438,7 @@ fun ImageEditorModal(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp),
+                                .padding(top = 2.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             listOf(
@@ -443,10 +451,12 @@ fun ImageEditorModal(
                                 val selected = activeTab == tab
                                 Column(
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable { activeTab = tab }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
                                         imageVector = icon,

@@ -244,12 +244,29 @@ object PdfEngine {
             y = MARGIN_V
         }
 
-        fun drawWrappedText(text: String, paint: TextPaint, indent: Float = 0f, spaceAfter: Float = 8f) {
+        fun drawWrappedText(
+            text: String,
+            paint: TextPaint,
+            indent: Float = 0f,
+            spaceAfter: Float = 8f,
+            alignment: String = "LEFT",
+            highlightHex: String? = null
+        ) {
             val width = (contentWidth - indent).toInt().coerceAtLeast(100)
+            val layoutAlign = when (alignment.uppercase()) {
+                "CENTER" -> Layout.Alignment.ALIGN_CENTER
+                "RIGHT" -> Layout.Alignment.ALIGN_OPPOSITE
+                else -> Layout.Alignment.ALIGN_NORMAL
+            }
             val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setAlignment(layoutAlign)
                 .setLineSpacing(2f, 1.15f)
                 .build()
+            val bgPaint = highlightHex?.takeIf { it.isNotBlank() }?.let { hex ->
+                runCatching { Color.parseColor("#${hex.removePrefix("#")}") }.getOrNull()?.let { c ->
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c; style = Paint.Style.FILL }
+                }
+            }
 
             if (y + layout.height > maxY && y > MARGIN_V + 10f) {
                 startNewPage()
@@ -257,6 +274,9 @@ object PdfEngine {
             if (layout.height <= (maxY - MARGIN_V)) {
                 canvas.save()
                 canvas.translate(MARGIN_H + indent, y)
+                if (bgPaint != null) {
+                    canvas.drawRect(-2f, -1f, width + 2f, layout.height + 2f, bgPaint)
+                }
                 layout.draw(canvas)
                 canvas.restore()
                 y += layout.height + spaceAfter
@@ -266,6 +286,9 @@ object PdfEngine {
                     val lineText = text.substring(layout.getLineStart(line), layout.getLineEnd(line))
                     val lineH = (layout.getLineBottom(line) - layout.getLineTop(line)).toFloat()
                     if (y + lineH > maxY) startNewPage()
+                    if (bgPaint != null) {
+                        canvas.drawRect(MARGIN_H + indent - 2f, y - 1f, MARGIN_H + contentWidth + 2f, y + lineH + 1f, bgPaint)
+                    }
                     canvas.drawText(lineText, MARGIN_H + indent, y + lineH - 3f, paint)
                     y += lineH + 2f
                 }
@@ -301,10 +324,19 @@ object PdfEngine {
                     }
                     val paint = TextPaint(basePaint).apply {
                         typeface = resolvePdfTypeface(block.fontFamily, bold = true, italic = false)
-                        block.fontSizeSp?.let { textSize = (it * 0.88f).coerceIn(10f, 36f) }
+                        block.fontSizeSp?.let { textSize = (it * 0.88f).coerceIn(10f, 72f) }
+                        block.textColorHex?.takeIf { it.isNotBlank() }?.let { hex ->
+                            runCatching { Color.parseColor("#${hex.removePrefix("#")}") }.getOrNull()?.let { color = it }
+                        }
                     }
                     y += 4f
-                    drawWrappedText(block.text, paint, spaceAfter = 10f)
+                    drawWrappedText(
+                        block.text,
+                        paint,
+                        spaceAfter = 10f,
+                        alignment = block.alignment,
+                        highlightHex = block.highlightHex
+                    )
                 }
                 is DocxBlock.Paragraph -> {
                     val joined = block.runs.joinToString("") { it.text }
@@ -313,16 +345,27 @@ object PdfEngine {
                         val allBold = block.runs.isNotEmpty() && block.runs.all { it.bold }
                         val allItalic = block.runs.isNotEmpty() && block.runs.all { it.italic }
                         val allUnderline = block.runs.isNotEmpty() && block.runs.all { it.underline }
+                        val allStrike = block.runs.isNotEmpty() && block.runs.all { it.strikethrough }
                         val allCode = block.runs.isNotEmpty() && block.runs.all { it.isCode }
                         val fontName = if (allCode) "Courier New" else (firstRun?.fontFamily ?: "Calibri")
                         val runSize = firstRun?.fontSizeSp ?: 15f
                         val paint = TextPaint(if (allCode) codePaint else bodyPaint).apply {
                             typeface = resolvePdfTypeface(fontName, bold = allBold, italic = allItalic)
-                            textSize = if (allCode && runSize == 15f) 10f else (runSize * 0.74f).coerceIn(8f, 32f)
+                            textSize = if (allCode && runSize == 15f) 10f else (runSize * 0.74f).coerceIn(8f, 72f)
                             isUnderlineText = allUnderline
+                            isStrikeThruText = allStrike
+                            firstRun?.textColorHex?.takeIf { it.isNotBlank() }?.let { hex ->
+                                runCatching { Color.parseColor("#${hex.removePrefix("#")}") }.getOrNull()?.let { color = it }
+                            }
                         }
                         val prefix = if (block.isBullet) "•  " else ""
-                        drawWrappedText(prefix + joined, paint, indent = if (block.isBullet) 12f else 0f)
+                        drawWrappedText(
+                            prefix + joined,
+                            paint,
+                            indent = if (block.isBullet) 12f else 0f,
+                            alignment = block.alignment,
+                            highlightHex = firstRun?.highlightHex
+                        )
                     }
                 }
                 is DocxBlock.Table -> {
@@ -459,8 +502,6 @@ object PdfEngine {
                     if (after.startsWith("Tj") || after.startsWith("'") || after.startsWith("\"")) {
                         sb.append(literal)
                         if (after.startsWith("'")) sb.append("\n")
-                    } else if (literal.any { it.isLetterOrDigit() }) {
-                        sb.append(literal)
                     }
                     i = end + 1
                 }

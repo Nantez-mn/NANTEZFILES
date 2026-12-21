@@ -16,7 +16,10 @@ data class DocxRun(
     val underline: Boolean = false,
     val isCode: Boolean = false,
     val fontFamily: String = "Calibri",
-    val fontSizeSp: Float = 15f
+    val fontSizeSp: Float = 15f,
+    val strikethrough: Boolean = false,
+    val highlightHex: String? = null,
+    val textColorHex: String? = null
 )
 
 sealed interface DocxBlock {
@@ -24,9 +27,16 @@ sealed interface DocxBlock {
         val level: Int,
         val text: String,
         val fontFamily: String = "Calibri",
-        val fontSizeSp: Float? = null
+        val fontSizeSp: Float? = null,
+        val alignment: String = "LEFT",
+        val highlightHex: String? = null,
+        val textColorHex: String? = null
     ) : DocxBlock
-    data class Paragraph(val runs: List<DocxRun>, val isBullet: Boolean = false) : DocxBlock
+    data class Paragraph(
+        val runs: List<DocxRun>,
+        val isBullet: Boolean = false,
+        val alignment: String = "LEFT"
+    ) : DocxBlock
     data class Table(val rows: List<List<String>>) : DocxBlock
     data class EmbeddedImage(val bytes: ByteArray, val widthPx: Int = 520, val heightPx: Int = 720) : DocxBlock
     data object PageBreak : DocxBlock
@@ -48,17 +58,30 @@ object OoxmlBuilders {
                         2 -> "Heading2"
                         else -> "Heading3"
                     }
+                    val jc = when (block.alignment.uppercase()) {
+                        "CENTER" -> "<w:jc w:val=\"center\"/>"
+                        "RIGHT" -> "<w:jc w:val=\"right\"/>"
+                        else -> ""
+                    }
                     val hasCustomFont = block.fontFamily.isNotBlank() && block.fontFamily != "Calibri"
                     val hasCustomSize = block.fontSizeSp != null
-                    bodyXml.append("<w:p><w:pPr><w:pStyle w:val=\"$style\"/></w:pPr><w:r>")
-                    if (hasCustomFont || hasCustomSize) {
+                    val hasHighlight = !block.highlightHex.isNullOrBlank()
+                    val hasColor = !block.textColorHex.isNullOrBlank()
+                    bodyXml.append("<w:p><w:pPr><w:pStyle w:val=\"$style\"/>$jc</w:pPr><w:r>")
+                    if (hasCustomFont || hasCustomSize || hasHighlight || hasColor) {
                         bodyXml.append("<w:rPr>")
                         if (hasCustomFont) {
                             val safeFont = escapeXml(block.fontFamily)
                             bodyXml.append("<w:rFonts w:ascii=\"$safeFont\" w:hAnsi=\"$safeFont\" w:cs=\"$safeFont\"/>")
                         }
+                        if (hasColor) {
+                            bodyXml.append("<w:color w:val=\"${escapeXml(block.textColorHex!!.removePrefix("#"))}\"/>")
+                        }
+                        if (hasHighlight) {
+                            bodyXml.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${escapeXml(block.highlightHex!!.removePrefix("#"))}\"/>")
+                        }
                         if (hasCustomSize) {
-                            val halfPts = ((block.fontSizeSp ?: 18f) * 2f).toInt().coerceIn(12, 120)
+                            val halfPts = ((block.fontSizeSp ?: 18f) * 2f).toInt().coerceIn(12, 160)
                             bodyXml.append("<w:sz w:val=\"$halfPts\"/><w:szCs w:val=\"$halfPts\"/>")
                         }
                         bodyXml.append("</w:rPr>")
@@ -67,8 +90,16 @@ object OoxmlBuilders {
                 }
                 is DocxBlock.Paragraph -> {
                     bodyXml.append("<w:p>")
+                    val jc = when (block.alignment.uppercase()) {
+                        "CENTER" -> "<w:jc w:val=\"center\"/>"
+                        "RIGHT" -> "<w:jc w:val=\"right\"/>"
+                        else -> ""
+                    }
+                    if (block.isBullet || jc.isNotEmpty()) {
+                        val ind = if (block.isBullet) "<w:ind w:left=\"420\" w:hanging=\"220\"/>" else ""
+                        bodyXml.append("<w:pPr>$jc$ind</w:pPr>")
+                    }
                     if (block.isBullet) {
-                        bodyXml.append("<w:pPr><w:ind w:left=\"420\" w:hanging=\"220\"/></w:pPr>")
                         bodyXml.append("<w:r><w:t xml:space=\"preserve\">• </w:t></w:r>")
                     }
                     for (run in block.runs) {
@@ -76,17 +107,26 @@ object OoxmlBuilders {
                         val effectiveFont = if (run.isCode) "Courier New" else run.fontFamily
                         val hasCustomFont = effectiveFont.isNotBlank() && effectiveFont != "Calibri"
                         val hasCustomSize = run.fontSizeSp != 15f
-                        if (run.bold || run.italic || run.underline || run.isCode || hasCustomFont || hasCustomSize) {
+                        val hasHighlight = !run.highlightHex.isNullOrBlank()
+                        val hasColor = !run.textColorHex.isNullOrBlank()
+                        if (run.bold || run.italic || run.underline || run.strikethrough || run.isCode || hasCustomFont || hasCustomSize || hasHighlight || hasColor) {
                             bodyXml.append("<w:rPr>")
                             if (run.bold) bodyXml.append("<w:b/>")
                             if (run.italic) bodyXml.append("<w:i/>")
                             if (run.underline) bodyXml.append("<w:u w:val=\"single\"/>")
+                            if (run.strikethrough) bodyXml.append("<w:strike/>")
+                            if (hasColor) {
+                                bodyXml.append("<w:color w:val=\"${escapeXml(run.textColorHex!!.removePrefix("#"))}\"/>")
+                            }
+                            if (hasHighlight) {
+                                bodyXml.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"${escapeXml(run.highlightHex!!.removePrefix("#"))}\"/>")
+                            }
                             if (hasCustomFont) {
                                 val safeFont = escapeXml(effectiveFont)
                                 bodyXml.append("<w:rFonts w:ascii=\"$safeFont\" w:hAnsi=\"$safeFont\" w:cs=\"$safeFont\"/>")
                             }
                             if (hasCustomSize) {
-                                val halfPts = (run.fontSizeSp * 2f).toInt().coerceIn(12, 120)
+                                val halfPts = (run.fontSizeSp * 2f).toInt().coerceIn(12, 160)
                                 bodyXml.append("<w:sz w:val=\"$halfPts\"/><w:szCs w:val=\"$halfPts\"/>")
                             }
                             bodyXml.append("</w:rPr>")
@@ -243,15 +283,17 @@ object OoxmlBuilders {
         }
     }
 
-    fun readDocx(docxFile: File): List<DocxBlock> {
+    fun readDocx(docxFile: File, includeImages: Boolean = true): List<DocxBlock> {
         val blocks = mutableListOf<DocxBlock>()
         ZipFile(docxFile).use { zip ->
             val docEntry = zip.getEntry("word/document.xml")
                 ?: error("Invalid DOCX file: word/document.xml not found")
 
             val relMap = mutableMapOf<String, String>()
-            zip.getEntry("word/_rels/document.xml.rels")?.let { relsEntry ->
-                zip.getInputStream(relsEntry).use { parseRelationships(it.readBytes(), relMap) }
+            if (includeImages) {
+                zip.getEntry("word/_rels/document.xml.rels")?.let { relsEntry ->
+                    zip.getInputStream(relsEntry).use { parseRelationships(it.readBytes(), relMap) }
+                }
             }
 
             val docBytes = zip.getInputStream(docEntry).use { it.readBytes() }
@@ -267,7 +309,7 @@ object OoxmlBuilders {
                 if (child.nodeType != Node.ELEMENT_NODE) continue
                 val el = child as Element
                 when (el.tagName) {
-                    "w:p" -> parseDocxParagraph(el, zip, relMap, blocks)
+                    "w:p" -> parseDocxParagraph(el, zip, relMap, blocks, includeImages)
                     "w:tbl" -> {
                         val rows = mutableListOf<List<String>>()
                         val trList = el.getElementsByTagName("w:tr")
@@ -298,10 +340,12 @@ object OoxmlBuilders {
         pElement: Element,
         zip: ZipFile,
         relMap: Map<String, String>,
-        out: MutableList<DocxBlock>
+        out: MutableList<DocxBlock>,
+        includeImages: Boolean = true
     ) {
         var pStyle = ""
         var isBullet = false
+        var alignment = "LEFT"
         val pPrList = pElement.getElementsByTagName("w:pPr")
         if (pPrList.length > 0) {
             val pPr = pPrList.item(0) as Element
@@ -312,19 +356,29 @@ object OoxmlBuilders {
             if (pPr.getElementsByTagName("w:numPr").length > 0) {
                 isBullet = true
             }
+            val jcNodes = pPr.getElementsByTagName("w:jc")
+            if (jcNodes.length > 0) {
+                alignment = when ((jcNodes.item(0) as Element).getAttribute("w:val").lowercase()) {
+                    "center" -> "CENTER"
+                    "right", "end" -> "RIGHT"
+                    else -> "LEFT"
+                }
+            }
         }
 
-        // Handle embedded images or page breaks inside runs
-        val blips = pElement.getElementsByTagName("a:blip")
-        for (b in 0 until blips.length) {
-            val blip = blips.item(b) as Element
-            val rId = blip.getAttribute("r:embed")
-            val target = relMap[rId]
-            if (!target.isNullOrBlank()) {
-                val entryPath = if (target.startsWith("word/")) target else "word/$target"
-                zip.getEntry(entryPath)?.let { imgEntry ->
-                    val imgBytes = zip.getInputStream(imgEntry).use { it.readBytes() }
-                    out.add(DocxBlock.EmbeddedImage(imgBytes))
+        // Skip decompressing embedded images when opening inside text-focused editor for faster load & lower RAM
+        if (includeImages) {
+            val blips = pElement.getElementsByTagName("a:blip")
+            for (b in 0 until blips.length) {
+                val blip = blips.item(b) as Element
+                val rId = blip.getAttribute("r:embed")
+                val target = relMap[rId]
+                if (!target.isNullOrBlank()) {
+                    val entryPath = if (target.startsWith("word/")) target else "word/$target"
+                    zip.getEntry(entryPath)?.let { imgEntry ->
+                        val imgBytes = zip.getInputStream(imgEntry).use { it.readBytes() }
+                        out.add(DocxBlock.EmbeddedImage(imgBytes))
+                    }
                 }
             }
         }
@@ -346,6 +400,9 @@ object OoxmlBuilders {
             var bold = false
             var italic = false
             var underline = false
+            var strikethrough = false
+            var highlightHex: String? = null
+            var textColorHex: String? = null
             var fontFamily = "Calibri"
             var fontSizeSp = 15f
             var hasExplicitSize = false
@@ -355,6 +412,33 @@ object OoxmlBuilders {
                 bold = rPr.getElementsByTagName("w:b").length > 0
                 italic = rPr.getElementsByTagName("w:i").length > 0
                 underline = rPr.getElementsByTagName("w:u").length > 0
+                strikethrough = rPr.getElementsByTagName("w:strike").length > 0
+                val colorNodes = rPr.getElementsByTagName("w:color")
+                if (colorNodes.length > 0) {
+                    val v = (colorNodes.item(0) as Element).getAttribute("w:val")
+                    if (v.length == 6 && v.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+                        textColorHex = v.uppercase()
+                    }
+                }
+                val shdNodes = rPr.getElementsByTagName("w:shd")
+                if (shdNodes.length > 0) {
+                    val v = (shdNodes.item(0) as Element).getAttribute("w:fill")
+                    if (v.length == 6 && v != "auto" && v.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+                        highlightHex = v.uppercase()
+                    }
+                }
+                val hlNodes = rPr.getElementsByTagName("w:highlight")
+                if (highlightHex == null && hlNodes.length > 0) {
+                    highlightHex = when ((hlNodes.item(0) as Element).getAttribute("w:val").lowercase()) {
+                        "yellow" -> "FFF59D"
+                        "green" -> "C8E6C9"
+                        "cyan" -> "B2EBF2"
+                        "magenta", "pink" -> "F8BBD0"
+                        "darkyellow", "orange" -> "FFE0B2"
+                        "lightgray", "lightGray" -> "E0E0E0"
+                        else -> null
+                    }
+                }
                 val rFontsNodes = rPr.getElementsByTagName("w:rFonts")
                 if (rFontsNodes.length > 0) {
                     val rf = rFontsNodes.item(0) as Element
@@ -370,7 +454,7 @@ object OoxmlBuilders {
                 if (szNodes.length > 0) {
                     val halfPts = (szNodes.item(0) as Element).getAttribute("w:val").toFloatOrNull()
                     if (halfPts != null && halfPts > 0f) {
-                        fontSizeSp = (halfPts / 2f).coerceIn(8f, 60f)
+                        fontSizeSp = (halfPts / 2f).coerceIn(8f, 96f)
                         hasExplicitSize = true
                         headingSizeSp = fontSizeSp
                     }
@@ -397,7 +481,10 @@ object OoxmlBuilders {
                         underline = underline,
                         isCode = fontFamily.equals("Courier New", ignoreCase = true),
                         fontFamily = fontFamily,
-                        fontSizeSp = if (hasExplicitSize) fontSizeSp else 15f
+                        fontSizeSp = if (hasExplicitSize) fontSizeSp else 15f,
+                        strikethrough = strikethrough,
+                        highlightHex = highlightHex,
+                        textColorHex = textColorHex
                     )
                 )
             }
@@ -422,9 +509,21 @@ object OoxmlBuilders {
                 else -> 0
             }
             if (level > 0) {
-                out.add(DocxBlock.Heading(level, fullText, fontFamily = headingFont, fontSizeSp = headingSizeSp))
+                val hHl = runs.firstOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
+                val hCol = runs.firstOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
+                out.add(
+                    DocxBlock.Heading(
+                        level = level,
+                        text = fullText,
+                        fontFamily = headingFont,
+                        fontSizeSp = headingSizeSp,
+                        alignment = alignment,
+                        highlightHex = hHl,
+                        textColorHex = hCol
+                    )
+                )
             } else {
-                out.add(DocxBlock.Paragraph(runs, isBullet))
+                out.add(DocxBlock.Paragraph(runs, isBullet, alignment = alignment))
             }
         }
     }
