@@ -1514,10 +1514,15 @@ fun FilePreviewScreen(
     }
 
     if (showUnzipPicker) {
+        val safeDefaultDir = file.relativePath
+            .substringBeforeLast('/', "")
+            .trim('/')
+            .replace(Regex("^storage/emulated/\\d+/?", RegexOption.IGNORE_CASE), "")
+            .trim('/')
         FolderPickerTransferDialog(
             files = listOf(file),
             isCopy = true,
-            defaultRelDir = file.relativePath.substringBeforeLast('/', ""),
+            defaultRelDir = safeDefaultDir,
             titleOverride = "Unzip \"${file.name}\" to Folder",
             confirmLabelOverride = "Extract Here",
             listDirectories = listDirectories,

@@ -1398,6 +1398,64 @@ class FileRepository(
         entity.toDomain()
     }
 
+    /**
+     * Batch-registers multiple extracted or converted output files using a single Room upsertAll,
+     * one MediaScanner call, and one history summary row — avoids lag and SQLite thrashing on
+     * multi-file ZIP archives.
+     */
+    suspend fun registerConvertedFilesBatch(
+        outputFiles: List<File>,
+        sourceName: String,
+        sourceExt: String,
+        targetExt: String,
+        notes: String
+    ): List<ManagedFile> = withContext(Dispatchers.IO) {
+        val valid = outputFiles.filter { it.isFile }
+        if (valid.isEmpty()) return@withContext emptyList()
+        if (valid.size == 1) {
+            return@withContext listOf(registerConvertedFile(valid.first(), sourceName, sourceExt, targetExt, notes))
+        }
+        val root = getPrimaryStorageRoot()
+        val hasAllFiles = StoragePermissions.hasAllFilesAccess(context)
+        val now = System.currentTimeMillis()
+        val entities = ArrayList<CachedFileEntity>(valid.size)
+        val paths = ArrayList<String>(valid.size)
+        for (f in valid) {
+            runCatching { f.setLastModified(now) }
+            entities.add(
+                buildEntityFromFile(
+                    file = f,
+                    root = if (f.absolutePath.startsWith(root.absolutePath)) root else vaultRoot,
+                    origin = if (hasAllFiles) FileOrigin.EXTERNAL_STORAGE else FileOrigin.APP_VAULT,
+                    isSafe = false,
+                    isStarred = false,
+                    existingMediaUri = "",
+                    overrideSourceTag = "Converted · ${sourceExt.uppercase()}→${targetExt.uppercase()}",
+                    overrideLastModified = now
+                )
+            )
+            paths.add(f.absolutePath)
+        }
+        cachedFileDao.upsertAll(entities)
+        runCatching {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        }
+        val first = entities.first()
+        conversionHistoryDao.insertRecord(
+            ConversionRecordEntity(
+                sourceName = sourceName,
+                sourceFormat = sourceExt.uppercase(),
+                targetFormat = targetExt.uppercase(),
+                outputName = "${valid.size} files (${valid.first().name}…)",
+                outputUriString = first.uriString,
+                outputSizeBytes = valid.sumOf { it.length() },
+                timestamp = now,
+                notes = notes
+            )
+        )
+        entities.map { it.toDomain() }
+    }
+
     suspend fun exportToPublicDownloads(file: ManagedFile): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (StoragePermissions.hasAllFilesAccess(context)) {
@@ -1463,12 +1521,26 @@ class FileRepository(
             }
         }
         val cacheDir = File(context.cacheDir, "converter_tmp").apply { mkdirs() }
-        val safeName = "${file.id.hashCode()}_${file.name.replace('/', '_')}"
+        val cleanName = file.name.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_").take(120)
+        val safeName = "${file.id.hashCode()}_$cleanName"
         val temp = File(cacheDir, safeName)
-        openInputStream(file)?.use { input ->
-            temp.outputStream().use { out -> input.copyTo(out) }
-        } ?: error("Unable to open ${file.name}")
-        return temp
+        val buf = ByteArray(64 * 1024)
+        try {
+            val stream = openInputStream(file) ?: error("Unable to open ${file.name}")
+            stream.buffered(buf.size).use { input ->
+                temp.outputStream().buffered(buf.size).use { out ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            return temp
+        } catch (t: Throwable) {
+            runCatching { if (temp.exists()) temp.delete() }
+            throw t
+        }
     }
 
     fun uniqueTargetFile(directory: File, desiredName: String): File {

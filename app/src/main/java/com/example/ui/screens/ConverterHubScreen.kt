@@ -785,10 +785,15 @@ fun ConverterHubScreen(
     }
 
     pendingUnzipFile?.let { archiveFile ->
+        val safeDefaultDir = archiveFile.relativePath
+            .substringBeforeLast('/', "")
+            .trim('/')
+            .replace(Regex("^storage/emulated/\\d+/?", RegexOption.IGNORE_CASE), "")
+            .trim('/')
         FolderPickerTransferDialog(
             files = listOf(archiveFile),
             isCopy = true,
-            defaultRelDir = archiveFile.relativePath.substringBeforeLast('/', ""),
+            defaultRelDir = safeDefaultDir,
             titleOverride = "Unzip \"${archiveFile.name}\" to Folder",
             confirmLabelOverride = "Extract Here",
             listDirectories = listDirectories,

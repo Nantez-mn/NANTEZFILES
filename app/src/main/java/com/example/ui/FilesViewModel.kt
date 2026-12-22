@@ -1282,8 +1282,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
             val customDir: File? = targetRelativeDir?.let { rel ->
                 val clean = rel.trim().trim('/')
+                    .replace(Regex("^storage/emulated/\\d+/?", RegexOption.IGNORE_CASE), "")
+                    .trim('/')
                 val root = fileRepository.getPrimaryStorageRoot()
-                (if (clean.isEmpty()) root else File(root, clean)).apply { mkdirs() }
+                val candidate = if (clean.isEmpty()) root else File(root, clean)
+                val usable = (candidate.exists() || candidate.mkdirs()) && candidate.canWrite()
+                if (usable) candidate else fileRepository.convertedDir.apply { mkdirs() }
             }
 
             val result = converterEngine.convertSingleFile(
@@ -1411,8 +1415,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             )
             val customDir: File? = targetRelativeDir?.let { rel ->
                 val clean = rel.trim().trim('/')
+                    .replace(Regex("^storage/emulated/\\d+/?", RegexOption.IGNORE_CASE), "")
+                    .trim('/')
                 val root = fileRepository.getPrimaryStorageRoot()
-                (if (clean.isEmpty()) root else File(root, clean)).apply { mkdirs() }
+                val candidate = if (clean.isEmpty()) root else File(root, clean)
+                val usable = (candidate.exists() || candidate.mkdirs()) && candidate.canWrite()
+                if (usable) candidate else fileRepository.convertedDir.apply { mkdirs() }
             }
             converterEngine.compressBatchToZip(sources, outputName, customDir) { p, m ->
                 _conversionState.value = _conversionState.value.copy(progress = p, statusMessage = m)
@@ -1441,13 +1449,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         targetExt: String,
         summary: String
     ): List<ManagedFile> {
-        val list = mutableListOf<ManagedFile>()
-        for (f in files) {
-            if (f.isFile) {
-                list.add(fileRepository.registerConvertedFile(f, sourceName, sourceExt, targetExt, summary))
-            }
-        }
-        return list
+        return fileRepository.registerConvertedFilesBatch(files, sourceName, sourceExt, targetExt, summary)
     }
 
     private fun applySort(

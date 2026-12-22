@@ -19,12 +19,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.charset.Charset
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -61,10 +65,22 @@ class UniversalConverterEngine(
 
             when (targetFormat) {
                 ConversionFormat.UNZIP -> {
-                    val destFolder = fileRepository.uniqueTargetFile(outDir, baseName)
-                    destFolder.mkdirs()
-                    val extracted = extractArchive(localSource, srcExt, destFolder, onProgress)
-                    ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${destFolder.name}")
+                    require(localSource.exists() && localSource.length() >= 4L) {
+                        "Archive \"${source.name}\" is empty or incomplete. Please re-download it and try again."
+                    }
+                    val safeFolderName = sanitizeArchiveFolderName(baseName)
+                    val destFolder = fileRepository.uniqueTargetFile(outDir, safeFolderName)
+                    if (!destFolder.exists() && !destFolder.mkdirs()) {
+                        val fallbackDir = fileRepository.uniqueTargetFile(fileRepository.convertedDir, safeFolderName)
+                        check(fallbackDir.exists() || fallbackDir.mkdirs()) {
+                            "Unable to create extraction folder. Check storage permission or choose another folder."
+                        }
+                        val extracted = extractArchive(localSource, srcExt, fallbackDir, onProgress)
+                        ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${fallbackDir.name}")
+                    } else {
+                        val extracted = extractArchive(localSource, srcExt, destFolder, onProgress)
+                        ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${destFolder.name}")
+                    }
                 }
                 ConversionFormat.ZIP -> {
                     val zipOut = fileRepository.uniqueTargetFile(outDir, "$baseName.zip")
@@ -617,19 +633,28 @@ class UniversalConverterEngine(
 
     // --- Archive Helpers ---
     private fun zipFiles(entries: List<Pair<File, String>>, outZip: File) {
-        ZipOutputStream(outZip.outputStream()).use { zos ->
-            val usedNames = mutableSetOf<String>()
+        val buf = ByteArray(ARCHIVE_BUFFER_SIZE)
+        ZipOutputStream(BufferedOutputStream(outZip.outputStream(), ARCHIVE_BUFFER_SIZE)).use { zos ->
+            val usedNames = HashSet<String>(entries.size * 2)
             for ((file, rawName) in entries) {
-                var entryName = rawName
+                if (!file.exists() || !file.canRead()) continue
+                val cleanRaw = rawName.replace('\\', '/').trimStart('/').ifBlank { file.name }
+                var entryName = cleanRaw
                 var c = 1
                 while (!usedNames.add(entryName)) {
-                    val base = rawName.substringBeforeLast('.', rawName)
-                    val ext = rawName.substringAfterLast('.', "")
-                    entryName = if (ext.isNotEmpty() && rawName.contains('.')) "${base}_$c.$ext" else "${base}_$c"
+                    val base = cleanRaw.substringBeforeLast('.', cleanRaw)
+                    val ext = cleanRaw.substringAfterLast('.', "")
+                    entryName = if (ext.isNotEmpty() && cleanRaw.contains('.')) "${base}_$c.$ext" else "${base}_$c"
                     c++
                 }
                 zos.putNextEntry(ZipEntry(entryName))
-                file.inputStream().use { it.copyTo(zos) }
+                BufferedInputStream(file.inputStream(), ARCHIVE_BUFFER_SIZE).use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
                 zos.closeEntry()
             }
         }
@@ -641,8 +666,13 @@ class UniversalConverterEngine(
         destDir: File,
         onProgress: (Float, String) -> Unit
     ): List<File> {
-        return when (ext.lowercase()) {
-            "gz", "gzip", "tgz" -> extractGzipArchive(archiveFile, destDir, onProgress)
+        val lowerExt = ext.lowercase()
+        val magic = peekMagicBytes(archiveFile, 4)
+        val hasGzipMagic = magic.size >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
+        val hasZipMagic = magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte()
+        return when {
+            hasGzipMagic || (!hasZipMagic && lowerExt in setOf("gz", "gzip", "tgz")) ->
+                extractGzipArchive(archiveFile, destDir, onProgress)
             else -> unzipArchive(archiveFile, destDir, onProgress)
         }
     }
@@ -696,25 +726,30 @@ class UniversalConverterEngine(
         outFiles: MutableList<File>,
         onProgress: (Float, String) -> Unit
     ) {
+        val canonicalRoot = destDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
         val header = ByteArray(512)
-        val buf = ByteArray(8192)
+        val buf = ByteArray(ARCHIVE_BUFFER_SIZE)
         while (readFully(stream, header, 512) == 512) {
             if (header.all { it == 0.toByte() }) break
             val name = parseTarString(header, 0, 100)
             val prefix = parseTarString(header, 345, 155)
-            val fullName = if (prefix.isNotBlank()) "$prefix/$name" else name
+            val rawFullName = if (prefix.isNotBlank()) "$prefix/$name" else name
+            val fullName = normalizeArchiveEntryPath(rawFullName)
             val size = parseTarOctal(header, 124, 12)
             val typeFlag = header[156].toInt().toChar()
 
             if (fullName.isNotBlank()) {
                 val target = File(destDir, fullName)
-                require(target.canonicalPath.startsWith(canonicalRoot)) { "Blocked unsafe archive path: $fullName" }
-                if (typeFlag == '5' || fullName.endsWith("/")) {
+                val targetCanonical = target.canonicalPath
+                require(targetCanonical == destDir.canonicalPath || targetCanonical.startsWith(canonicalRoot)) {
+                    "Blocked unsafe archive path: $rawFullName"
+                }
+                if (typeFlag == '5' || rawFullName.endsWith("/")) {
                     target.mkdirs()
                 } else if (typeFlag == '0' || typeFlag == '\u0000') {
                     target.parentFile?.mkdirs()
                     var remaining = size
-                    target.outputStream().use { out ->
+                    BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
                         while (remaining > 0) {
                             val toRead = minOf(buf.size.toLong(), remaining).toInt()
                             val n = stream.read(buf, 0, toRead)
@@ -741,27 +776,147 @@ class UniversalConverterEngine(
         destDir: File,
         onProgress: (Float, String) -> Unit
     ): List<File> {
-        val outFiles = mutableListOf<File>()
-        val canonicalRoot = destDir.canonicalPath
-        ZipInputStream(zipFile.inputStream()).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val target = File(destDir, entry.name)
-                // Zip-slip path traversal guard
-                require(target.canonicalPath.startsWith(canonicalRoot)) { "Blocked unsafe zip path: ${entry.name}" }
-                if (entry.isDirectory) {
-                    target.mkdirs()
-                } else {
-                    target.parentFile?.mkdirs()
-                    target.outputStream().use { zis.copyTo(it) }
-                    outFiles.add(target)
-                    onProgress(0.5f, "Extracted ${target.name}")
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
+        check(destDir.exists() || destDir.mkdirs()) {
+            "Unable to create extraction folder: ${destDir.name}"
+        }
+        val canonicalBase = destDir.canonicalPath
+        val canonicalRootWithSep = canonicalBase.trimEnd(File.separatorChar) + File.separator
+        val buf = ByteArray(ARCHIVE_BUFFER_SIZE)
+
+        // Primary path: ZipFile reads the Central Directory (handles GitHub Actions upload-artifact@v4,
+        // ZIP64, STORED+data-descriptors, and gives accurate entry progress).
+        val zipFileResult = runCatching {
+            extractWithZipFile(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.UTF_8, onProgress)
+        }
+        if (zipFileResult.isSuccess) {
+            onProgress(1f, "Done")
+            return zipFileResult.getOrThrow()
+        }
+
+        // Fallback 1: ZipFile with ISO-8859-1 charset (fixes legacy / malformed UTF-8 filenames)
+        val firstErr = zipFileResult.exceptionOrNull()
+        if (firstErr is IllegalArgumentException) {
+            val latinResult = runCatching {
+                extractWithZipFile(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.ISO_8859_1, onProgress)
+            }
+            if (latinResult.isSuccess) {
+                onProgress(1f, "Done")
+                return latinResult.getOrThrow()
             }
         }
-        onProgress(1f, "Done")
+
+        // Fallback 2: Buffered streaming ZipInputStream (handles streamed/partial archives missing END header)
+        val streamResult = runCatching {
+            extractWithZipInputStream(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.UTF_8, onProgress)
+        }
+        if (streamResult.isSuccess) {
+            onProgress(1f, "Done")
+            return streamResult.getOrThrow()
+        }
+
+        val streamLatinResult = runCatching {
+            extractWithZipInputStream(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.ISO_8859_1, onProgress)
+        }
+        if (streamLatinResult.isSuccess) {
+            onProgress(1f, "Done")
+            return streamLatinResult.getOrThrow()
+        }
+
+        val reason = streamLatinResult.exceptionOrNull()?.message
+            ?: streamResult.exceptionOrNull()?.message
+            ?: firstErr?.message
+            ?: "Corrupted or unsupported archive"
+        throw IllegalStateException("Could not unzip ${zipFile.name}: $reason. If downloaded from GitHub/browser, wait for the download to finish or re-download it.")
+    }
+
+    private fun extractWithZipFile(
+        zipFile: File,
+        destDir: File,
+        canonicalBase: String,
+        canonicalRootWithSep: String,
+        buf: ByteArray,
+        charset: Charset,
+        onProgress: (Float, String) -> Unit
+    ): List<File> {
+        val outFiles = mutableListOf<File>()
+        val zip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipFile(zipFile, charset) else ZipFile(zipFile)
+        zip.use { zf ->
+            val entries = zf.entries().toList()
+            val total = entries.size.coerceAtLeast(1)
+            entries.forEachIndexed { idx, entry ->
+                val cleanName = normalizeArchiveEntryPath(entry.name)
+                if (cleanName.isBlank()) return@forEachIndexed
+                val target = File(destDir, cleanName)
+                val targetCanonical = target.canonicalPath
+                require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
+                    "Blocked unsafe zip path: ${entry.name}"
+                }
+                if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
+                    target.mkdirs()
+                } else {
+                    target.parentFile?.let { p -> if (!p.exists()) p.mkdirs() }
+                    BufferedInputStream(zf.getInputStream(entry), ARCHIVE_BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    outFiles.add(target)
+                    val p = 0.1f + (idx + 1).toFloat() / total.toFloat() * 0.88f
+                    onProgress(p, "Extracted ${target.name}")
+                }
+            }
+        }
+        return outFiles
+    }
+
+    private fun extractWithZipInputStream(
+        zipFile: File,
+        destDir: File,
+        canonicalBase: String,
+        canonicalRootWithSep: String,
+        buf: ByteArray,
+        charset: Charset,
+        onProgress: (Float, String) -> Unit
+    ): List<File> {
+        val outFiles = mutableListOf<File>()
+        val bis = BufferedInputStream(zipFile.inputStream(), ARCHIVE_BUFFER_SIZE)
+        val zis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipInputStream(bis, charset) else ZipInputStream(bis)
+        zis.use { stream ->
+            var entry = stream.nextEntry
+            while (entry != null) {
+                val cleanName = normalizeArchiveEntryPath(entry.name)
+                if (cleanName.isNotBlank()) {
+                    val target = File(destDir, cleanName)
+                    val targetCanonical = target.canonicalPath
+                    require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
+                        "Blocked unsafe zip path: ${entry.name}"
+                    }
+                    if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
+                        target.mkdirs()
+                    } else {
+                        target.parentFile?.let { p -> if (!p.exists()) p.mkdirs() }
+                        BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
+                            while (true) {
+                                val n = stream.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        outFiles.add(target)
+                        onProgress(0.55f, "Extracted ${target.name}")
+                    }
+                }
+                stream.closeEntry()
+                entry = stream.nextEntry
+            }
+        }
+        if (outFiles.isEmpty()) {
+            throw IllegalStateException("No readable files found in archive")
+        }
         return outFiles
     }
 
@@ -776,25 +931,92 @@ class UniversalConverterEngine(
     }
 
     companion object {
+        private const val ARCHIVE_BUFFER_SIZE = 64 * 1024
+
+        private fun sanitizeArchiveFolderName(raw: String): String {
+            return raw
+                .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+                .trim()
+                .trimEnd('.')
+                .ifBlank { "Extracted_${System.currentTimeMillis() / 1000}" }
+                .take(120)
+        }
+
+        private fun normalizeArchiveEntryPath(raw: String): String {
+            val slashed = raw.replace('\\', '/').trimStart('/')
+            if (slashed.isBlank() || slashed == "." || slashed == "./") return ""
+            return slashed
+        }
+
+        private fun peekMagicBytes(file: File, count: Int): ByteArray {
+            if (!file.exists() || file.length() <= 0L) return ByteArray(0)
+            return runCatching {
+                val buf = ByteArray(count)
+                val read = file.inputStream().use { it.read(buf) }
+                if (read > 0) buf.copyOf(read) else ByteArray(0)
+            }.getOrDefault(ByteArray(0))
+        }
+
         fun inspectArchiveEntries(archiveFile: File): List<ArchiveEntryInfo> {
             val ext = archiveFile.extension.lowercase()
-            return when (ext) {
-                "gz", "gzip", "tgz" -> inspectGzipEntries(archiveFile)
+            val magic = peekMagicBytes(archiveFile, 4)
+            val hasGzipMagic = magic.size >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
+            val hasZipMagic = magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte()
+            return when {
+                hasGzipMagic || (!hasZipMagic && ext in setOf("gz", "gzip", "tgz")) ->
+                    inspectGzipEntries(archiveFile)
                 else -> inspectZipEntries(archiveFile)
             }
         }
 
         private fun inspectZipEntries(zipFile: File): List<ArchiveEntryInfo> {
-            val list = mutableListOf<ArchiveEntryInfo>()
-            ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    list.add(ArchiveEntryInfo(entry.name, entry.size.coerceAtLeast(0L), entry.isDirectory))
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+            // Fast Central Directory inspection (instant even on huge APK zips!)
+            val cdResult = runCatching {
+                val list = mutableListOf<ArchiveEntryInfo>()
+                val zf = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipFile(zipFile, Charsets.UTF_8) else ZipFile(zipFile)
+                zf.use { zip ->
+                    val en = zip.entries()
+                    while (en.hasMoreElements()) {
+                        val e = en.nextElement()
+                        list.add(ArchiveEntryInfo(e.name, e.size.coerceAtLeast(0L), e.isDirectory))
+                    }
                 }
+                list
             }
-            return list
+            if (cdResult.isSuccess) return cdResult.getOrThrow()
+
+            // Fallback: buffered ZipInputStream (with ISO-8859-1 retry for non-UTF-8 archives)
+            val utf8Stream = runCatching {
+                val list = mutableListOf<ArchiveEntryInfo>()
+                val bis = BufferedInputStream(zipFile.inputStream(), ARCHIVE_BUFFER_SIZE)
+                val zis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipInputStream(bis, Charsets.UTF_8) else ZipInputStream(bis)
+                zis.use { stream ->
+                    var entry = stream.nextEntry
+                    while (entry != null) {
+                        list.add(ArchiveEntryInfo(entry.name, entry.size.coerceAtLeast(0L), entry.isDirectory))
+                        stream.closeEntry()
+                        entry = stream.nextEntry
+                    }
+                }
+                list
+            }
+            if (utf8Stream.isSuccess) return utf8Stream.getOrThrow()
+
+            val latinStream = runCatching {
+                val list = mutableListOf<ArchiveEntryInfo>()
+                val bis = BufferedInputStream(zipFile.inputStream(), ARCHIVE_BUFFER_SIZE)
+                val zis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipInputStream(bis, Charsets.ISO_8859_1) else ZipInputStream(bis)
+                zis.use { stream ->
+                    var entry = stream.nextEntry
+                    while (entry != null) {
+                        list.add(ArchiveEntryInfo(entry.name, entry.size.coerceAtLeast(0L), entry.isDirectory))
+                        stream.closeEntry()
+                        entry = stream.nextEntry
+                    }
+                }
+                list
+            }
+            return latinStream.getOrThrow()
         }
 
         private fun inspectGzipEntries(gzFile: File): List<ArchiveEntryInfo> {
