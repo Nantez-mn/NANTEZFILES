@@ -93,11 +93,17 @@ import com.example.converter.ConversionCatalog
 import com.example.converter.ConversionFormat
 import com.example.converter.ConversionOption
 import com.example.converter.PdfToDocxMode
+import com.example.model.FileCategory
+import com.example.model.FileOrigin
+import com.example.model.FolderItem
 import com.example.model.ManagedFile
 import com.example.ui.ConversionUiState
 import com.example.ui.FilesUiState
 import com.example.ui.components.FileTypeBadgeIcon
+import com.example.ui.components.FolderPickerTransferDialog
 import com.example.util.FileUtils
+import java.io.File
+import android.net.Uri
 import kotlin.math.roundToInt
 
 private enum class PickerMode {
@@ -152,19 +158,24 @@ fun ConverterHubScreen(
     onBack: () -> Unit,
     onSelectSource: (ManagedFile?) -> Unit,
     onSelectBatch: (List<ManagedFile>) -> Unit,
-    onRunConversion: (ManagedFile, ConversionFormat, PdfToDocxMode, Int) -> Unit,
+    onRunConversion: (ManagedFile, ConversionFormat, PdfToDocxMode, Int, String?, ((String) -> Unit)?) -> Unit,
     onRunBatchImagesToPdf: (List<ManagedFile>, String) -> Unit,
     onRunMergePdfs: (List<ManagedFile>, String) -> Unit = { _, _ -> },
-    onRunBatchZip: (List<ManagedFile>, String) -> Unit,
+    onRunBatchZip: (List<ManagedFile>, String, String?) -> Unit,
     onPreviewOutput: (ManagedFile) -> Unit,
     onOpenExternal: (ManagedFile) -> Unit,
     onExportDownloads: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
-    onOpenConvertedFiles: () -> Unit = {}
+    onOpenConvertedFiles: () -> Unit = {},
+    listDirectories: suspend (String) -> List<FolderItem> = { emptyList() },
+    onCreateFolder: (String, String, () -> Unit) -> Unit = { _, _, _ -> },
+    onOpenUnzippedFolder: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
     var activeQuickTool by remember { mutableStateOf<QuickConverterTool?>(null) }
+    var pendingUnzipFile by remember { mutableStateOf<ManagedFile?>(null) }
+    var pendingZipFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pdfToDocxMode by remember { mutableStateOf(PdfToDocxMode.SMART_HYBRID) }
     var imageQuality by remember { mutableFloatStateOf(90f) }
 
@@ -498,7 +509,7 @@ fun ConverterHubScreen(
                                         }
                                         item {
                                             Button(onClick = {
-                                                onRunBatchZip(batchFiles, "Archive_${System.currentTimeMillis() / 1000}")
+                                                pendingZipFiles = batchFiles
                                             }) {
                                                 Icon(Icons.Rounded.FolderZip, null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
@@ -603,12 +614,18 @@ fun ConverterHubScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable(enabled = !conversionState.isConverting) {
-                                        onRunConversion(
-                                            selectedFile,
-                                            option.target,
-                                            pdfToDocxMode,
-                                            imageQuality.roundToInt()
-                                        )
+                                        if (option.target == ConversionFormat.UNZIP) {
+                                            pendingUnzipFile = selectedFile
+                                        } else {
+                                            onRunConversion(
+                                                selectedFile,
+                                                option.target,
+                                                pdfToDocxMode,
+                                                imageQuality.roundToInt(),
+                                                null,
+                                                null
+                                            )
+                                        }
                                     }
                                     .testTag("convert_target_${option.target.name.lowercase()}"),
                                 shape = RoundedCornerShape(16.dp),
@@ -653,7 +670,41 @@ fun ConverterHubScreen(
                 }
                 items(filesUiState.conversionHistory.take(10), key = { it.id }) { rec ->
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                val resolved = (conversionState.latestOutputs + filesUiState.files).firstOrNull {
+                                    it.uriString == rec.outputUriString || it.name.equals(rec.outputName, ignoreCase = true)
+                                } ?: run {
+                                    val path = runCatching { Uri.parse(rec.outputUriString).path }.getOrNull()
+                                    val f = path?.let(::File)?.takeIf { it.exists() }
+                                    if (f != null) {
+                                        ManagedFile(
+                                            id = f.absolutePath,
+                                            name = f.name,
+                                            uriString = Uri.fromFile(f).toString(),
+                                            mimeType = FileUtils.inferMimeType(f.name),
+                                            sizeBytes = f.length(),
+                                            lastModified = f.lastModified(),
+                                            extension = f.extension.lowercase(),
+                                            category = FileCategory.DOCUMENTS,
+                                            parentFolder = f.parentFile?.name ?: "Converted",
+                                            origin = FileOrigin.APP_VAULT,
+                                            relativePath = ""
+                                        )
+                                    } else null
+                                }
+                                if (resolved != null) {
+                                    onPreviewOutput(resolved)
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "File not found on disk: ${rec.outputName}",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
@@ -703,7 +754,11 @@ fun ConverterHubScreen(
                 onSelectSource(file)
                 val target = activeQuickTool?.targetFormat
                 if (mode == PickerMode.QUICK_TOOL_FILE && target != null) {
-                    onRunConversion(file, target, pdfToDocxMode, imageQuality.roundToInt())
+                    if (target == ConversionFormat.UNZIP) {
+                        pendingUnzipFile = file
+                    } else {
+                        onRunConversion(file, target, pdfToDocxMode, imageQuality.roundToInt(), null, null)
+                    }
                 }
                 pickerMode = null
                 activeQuickTool = null
@@ -722,10 +777,51 @@ fun ConverterHubScreen(
             },
             onConfirmZip = { files ->
                 onSelectBatch(files)
-                onRunBatchZip(files, "Archive_${System.currentTimeMillis() / 1000}")
+                pendingZipFiles = files
                 pickerMode = null
                 activeQuickTool = null
             }
+        )
+    }
+
+    pendingUnzipFile?.let { archiveFile ->
+        FolderPickerTransferDialog(
+            files = listOf(archiveFile),
+            isCopy = true,
+            defaultRelDir = archiveFile.relativePath.substringBeforeLast('/', ""),
+            titleOverride = "Unzip \"${archiveFile.name}\" to Folder",
+            confirmLabelOverride = "Extract Here",
+            listDirectories = listDirectories,
+            onCreateFolder = onCreateFolder,
+            onConfirm = { destRelDir ->
+                pendingUnzipFile = null
+                onRunConversion(
+                    archiveFile,
+                    ConversionFormat.UNZIP,
+                    pdfToDocxMode,
+                    imageQuality.roundToInt(),
+                    destRelDir,
+                    onOpenUnzippedFolder
+                )
+            },
+            onDismiss = { pendingUnzipFile = null }
+        )
+    }
+
+    pendingZipFiles?.let { filesToZip ->
+        FolderPickerTransferDialog(
+            files = filesToZip,
+            isCopy = true,
+            defaultRelDir = "NANTEZFILES/Converted",
+            titleOverride = "Save ZIP (${filesToZip.size} file${if (filesToZip.size == 1) "" else "s"}) to Folder",
+            confirmLabelOverride = "Save ZIP Here",
+            listDirectories = listDirectories,
+            onCreateFolder = onCreateFolder,
+            onConfirm = { destRelDir ->
+                pendingZipFiles = null
+                onRunBatchZip(filesToZip, "Archive_${System.currentTimeMillis() / 1000}", destRelDir)
+            },
+            onDismiss = { pendingZipFiles = null }
         )
     }
     }

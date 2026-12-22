@@ -105,6 +105,73 @@ object PdfEngine {
         return extractedPages
     }
 
+    /**
+     * Extracts text for a specific 0-based page index when available, falling back to full document text.
+     */
+    fun extractPdfPageText(pdfFile: File, pageIndex: Int): String {
+        val sections = extractPdfText(pdfFile)
+        if (sections.isEmpty()) return ""
+        return sections.getOrNull(pageIndex) ?: sections.joinToString("\n\n")
+    }
+
+    /**
+     * Extracts embedded JPEG (/DCTDecode) images directly from PDF binary streams.
+     * Fast, zero-rendering, preserves original image clarity inside converted DOCX files.
+     */
+    fun extractEmbeddedJpegImages(pdfFile: File, maxImages: Int = 24): List<Triple<ByteArray, Int, Int>> {
+        val results = mutableListOf<Triple<ByteArray, Int, Int>>()
+        val bytes = runCatching { pdfFile.readBytes() }.getOrNull() ?: return results
+        val latin = String(bytes, Charsets.ISO_8859_1)
+        val marker = "/DCTDecode"
+        var searchPos = 0
+        while (results.size < maxImages) {
+            val idx = latin.indexOf(marker, searchPos)
+            if (idx < 0) break
+            val streamKw = latin.indexOf("stream", idx)
+            if (streamKw < 0 || streamKw - idx > 512) {
+                searchPos = idx + marker.length
+                continue
+            }
+            var dataStart = streamKw + 6
+            if (dataStart < bytes.size && bytes[dataStart] == '\r'.code.toByte()) dataStart++
+            if (dataStart < bytes.size && bytes[dataStart] == '\n'.code.toByte()) dataStart++
+            val endKw = latin.indexOf("endstream", dataStart)
+            if (endKw <= dataStart) {
+                searchPos = dataStart
+                continue
+            }
+            var dataEnd = endKw
+            if (dataEnd > dataStart && bytes[dataEnd - 1] == '\n'.code.toByte()) dataEnd--
+            if (dataEnd > dataStart && bytes[dataEnd - 1] == '\r'.code.toByte()) dataEnd--
+            if (dataEnd - dataStart >= 512 && dataEnd - dataStart <= 6 * 1024 * 1024) {
+                val slice = bytes.copyOfRange(dataStart, dataEnd)
+                if (slice[0] == 0xFF.toByte() && slice[1] == 0xD8.toByte()) {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(slice, 0, slice.size, opts)
+                    if (opts.outWidth >= 32 && opts.outHeight >= 32) {
+                        val bmp = BitmapFactory.decodeByteArray(slice, 0, slice.size)
+                        if (bmp != null) {
+                            val maxDim = 1280
+                            val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                                val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+                                Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1), (bmp.height * ratio).toInt().coerceAtLeast(1), true)
+                            } else bmp
+                            val outPng = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.PNG, 90, outPng)
+                            val w = scaled.width
+                            val h = scaled.height
+                            if (scaled !== bmp) scaled.recycle()
+                            bmp.recycle()
+                            results.add(Triple(outPng.toByteArray(), w, h))
+                        }
+                    }
+                }
+            }
+            searchPos = endKw + 9
+        }
+        return results
+    }
+
     fun convertPdfToDocx(
         pdfFile: File,
         outputFile: File,
@@ -115,58 +182,73 @@ object PdfEngine {
         val extractedSections = if (mode != PdfToDocxMode.HIGH_FIDELITY_PAGES) {
             extractPdfText(pdfFile)
         } else emptyList()
+        onProgress(0.22f)
 
-        onProgress(0.25f)
+        val embeddedImages = if (mode == PdfToDocxMode.SMART_HYBRID) {
+            extractEmbeddedJpegImages(pdfFile)
+        } else emptyList()
+        onProgress(0.42f)
 
-        val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
         var pageCount = 0
-        pfd.use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                pageCount = renderer.pageCount
-                val limit = pageCount.coerceAtMost(40)
-                val needImages = mode == PdfToDocxMode.HIGH_FIDELITY_PAGES ||
-                    (mode == PdfToDocxMode.SMART_HYBRID && extractedSections.isEmpty())
-
-                if (extractedSections.isNotEmpty() && mode != PdfToDocxMode.HIGH_FIDELITY_PAGES) {
-                    blocks.add(DocxBlock.Heading(1, pdfFile.nameWithoutExtension))
-                    extractedSections.forEachIndexed { idx, section ->
-                        if (idx > 0 && mode == PdfToDocxMode.SMART_HYBRID) {
-                            blocks.add(DocxBlock.Heading(3, "Section ${idx + 1}"))
-                        }
-                        section.split(Regex("\\n{2,}")).forEach { para ->
-                            val clean = para.replace('\n', ' ').trim()
-                            if (clean.isNotBlank()) {
-                                blocks.add(DocxBlock.Paragraph(listOf(DocxRun(clean))))
-                            }
-                        }
+        if (extractedSections.isNotEmpty() && mode != PdfToDocxMode.HIGH_FIDELITY_PAGES) {
+            blocks.add(DocxBlock.Heading(1, pdfFile.nameWithoutExtension))
+            extractedSections.forEachIndexed { idx, section ->
+                if (idx > 0 && mode == PdfToDocxMode.SMART_HYBRID) {
+                    blocks.add(DocxBlock.Heading(3, "Section ${idx + 1}"))
+                }
+                section.split(Regex("\\n{2,}")).forEach { para ->
+                    val clean = para.replace('\n', ' ').trim()
+                    if (clean.isNotBlank()) {
+                        blocks.add(DocxBlock.Paragraph(listOf(DocxRun(clean))))
                     }
                 }
+            }
+            if (embeddedImages.isNotEmpty()) {
+                blocks.add(DocxBlock.Heading(2, "Extracted Images (${embeddedImages.size})"))
+                embeddedImages.forEach { (pngBytes, w, h) ->
+                    blocks.add(DocxBlock.EmbeddedImage(pngBytes, w, h))
+                }
+            }
+        }
 
-                if (needImages || (mode == PdfToDocxMode.SMART_HYBRID && extractedSections.isNotEmpty() && limit <= 12)) {
-                    if (extractedSections.isNotEmpty() && mode == PdfToDocxMode.SMART_HYBRID) {
-                        blocks.add(DocxBlock.PageBreak)
-                        blocks.add(DocxBlock.Heading(2, "Visual Page Previews"))
-                    }
+        val needVisualFallback = mode == PdfToDocxMode.HIGH_FIDELITY_PAGES ||
+            (extractedSections.isEmpty() && embeddedImages.isEmpty())
+
+        if (needVisualFallback) {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    pageCount = renderer.pageCount
+                    val limit = pageCount.coerceAtMost(40)
                     for (i in 0 until limit) {
                         renderer.openPage(i).use { page ->
-                            val scale = if (mode == PdfToDocxMode.HIGH_FIDELITY_PAGES) 1.7f else 1.3f
-                            val w = (page.width * scale).toInt().coerceIn(480, 1400)
-                            val h = (page.height * scale).toInt().coerceIn(640, 1980)
+                            val scale = if (mode == PdfToDocxMode.HIGH_FIDELITY_PAGES) 1.6f else 1.25f
+                            val w = (page.width * scale).toInt().coerceIn(480, 1320)
+                            val h = (page.height * scale).toInt().coerceIn(640, 1860)
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             bmp.eraseColor(Color.WHITE)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
                             val baos = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.PNG, 92, baos)
+                            bmp.compress(Bitmap.CompressFormat.PNG, 88, baos)
                             bmp.recycle()
 
                             blocks.add(DocxBlock.EmbeddedImage(baos.toByteArray(), w, h))
                             if (i < limit - 1) blocks.add(DocxBlock.PageBreak)
                         }
-                        onProgress(0.3f + 0.6f * ((i + 1).toFloat() / limit))
+                        onProgress(0.45f + 0.45f * ((i + 1).toFloat() / limit))
                     }
                 }
             }
+        } else {
+            // Quick page count lookup without rendering bitmaps (instant!)
+            runCatching {
+                ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer -> pageCount = renderer.pageCount }
+                }
+            }
+            if (pageCount == 0) pageCount = extractedSections.size.coerceAtLeast(1)
+            onProgress(0.88f)
         }
 
         if (blocks.isEmpty()) {
@@ -176,10 +258,13 @@ object PdfEngine {
 
         OoxmlBuilders.writeDocx(blocks, outputFile)
         onProgress(1f)
-        return if (extractedSections.isNotEmpty()) {
-            "Converted $pageCount PDF page(s) with editable text & layout to DOCX"
-        } else {
-            "Converted $pageCount PDF page(s) to DOCX"
+        return when {
+            extractedSections.isNotEmpty() && embeddedImages.isNotEmpty() ->
+                "Extracted text & ${embeddedImages.size} image(s) from $pageCount PDF page(s) to DOCX"
+            extractedSections.isNotEmpty() ->
+                "Extracted editable text from $pageCount PDF page(s) to DOCX"
+            else ->
+                "Converted $pageCount PDF page(s) to DOCX"
         }
     }
 

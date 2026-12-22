@@ -8,8 +8,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,12 +75,15 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.converter.MediaToolsEngine
 import com.example.model.ManagedFile
+import kotlin.math.abs
 import com.example.util.FileUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -106,10 +111,15 @@ private enum class ImageFilterPreset(val key: String, val label: String) {
 
 private enum class ImageCropPreset(val label: String, val ratio: Float?) {
     ORIGINAL("Original", null),
+    MANUAL("Manual", -1f),
     SQUARE("1:1", 1f),
     PORTRAIT("4:5", 4f / 5f),
     WIDE("16:9", 16f / 9f),
     STORY("9:16", 9f / 16f)
+}
+
+private enum class CropDragHandle {
+    NONE, TL, TR, BL, BR, TOP, BOTTOM, LEFT, RIGHT, MOVE
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,6 +134,7 @@ fun ImageEditorModal(
         blurLevel: Int,
         filterPreset: String,
         cropAspectRatio: Float?,
+        cropRectNorm: MediaToolsEngine.CropRectNorm?,
         rotationDegrees: Float,
         flipH: Boolean,
         flipV: Boolean
@@ -138,6 +149,10 @@ fun ImageEditorModal(
     var blurLevel by remember { mutableIntStateOf(0) }
     var selectedFilter by remember { mutableStateOf(ImageFilterPreset.NONE) }
     var selectedCrop by remember { mutableStateOf(ImageCropPreset.ORIGINAL) }
+    var cropL by remember { mutableFloatStateOf(0f) }
+    var cropT by remember { mutableFloatStateOf(0f) }
+    var cropR by remember { mutableFloatStateOf(1f) }
+    var cropB by remember { mutableFloatStateOf(1f) }
     var rotationDeg by remember { mutableFloatStateOf(0f) }
     var flipH by remember { mutableStateOf(false) }
     var flipV by remember { mutableStateOf(false) }
@@ -178,6 +193,27 @@ fun ImageEditorModal(
         else ColorFilter.colorMatrix(buildComposeImageMatrix(brightness, contrast, saturation, selectedFilter))
     }
 
+    fun snapCropToRatio(ratio: Float?) {
+        if (ratio == null) {
+            cropL = 0f; cropT = 0f; cropR = 1f; cropB = 1f
+            return
+        }
+        val bmp = previewBmp ?: return
+        val swapped = ((rotationDeg.toInt() % 180) != 0)
+        val effW = (if (swapped) bmp.height else bmp.width).toFloat().coerceAtLeast(1f)
+        val effH = (if (swapped) bmp.width else bmp.height).toFloat().coerceAtLeast(1f)
+        val imgAspect = effW / effH
+        if (imgAspect > ratio) {
+            val normW = (ratio / imgAspect).coerceIn(0.1f, 1f)
+            val padX = (1f - normW) / 2f
+            cropL = padX; cropR = 1f - padX; cropT = 0f; cropB = 1f
+        } else {
+            val normH = (imgAspect / ratio).coerceIn(0.1f, 1f)
+            val padY = (1f - normH) / 2f
+            cropL = 0f; cropR = 1f; cropT = padY; cropB = 1f - padY
+        }
+    }
+
     fun resetAll() {
         brightness = 0f
         contrast = 1f
@@ -185,6 +221,7 @@ fun ImageEditorModal(
         blurLevel = 0
         selectedFilter = ImageFilterPreset.NONE
         selectedCrop = ImageCropPreset.ORIGINAL
+        cropL = 0f; cropT = 0f; cropR = 1f; cropB = 1f
         rotationDeg = 0f
         flipH = false
         flipV = false
@@ -230,6 +267,8 @@ fun ImageEditorModal(
                         Button(
                             onClick = {
                                 isSaving = true
+                                val normRect = MediaToolsEngine.CropRectNorm(cropL, cropT, cropR, cropB)
+                                    .takeIf { !it.isFullFrame() }
                                 onSave(
                                     file,
                                     brightness,
@@ -237,7 +276,8 @@ fun ImageEditorModal(
                                     saturation,
                                     blurLevel,
                                     selectedFilter.key,
-                                    selectedCrop.ratio,
+                                    null,
+                                    normRect,
                                     rotationDeg,
                                     flipH,
                                     flipV
@@ -278,42 +318,162 @@ fun ImageEditorModal(
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     } else if (bmp != null) {
                         val blurDp = if (showBefore) 0.dp else (blurLevel * 2).dp
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Editing ${file.name}",
-                            contentScale = ContentScale.Fit,
-                            colorFilter = liveColorFilter,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
-                                .graphicsLayer {
-                                    rotationZ = if (showBefore) 0f else rotationDeg
-                                    scaleX = if (!showBefore && flipH) -1f else 1f
-                                    scaleY = if (!showBefore && flipV) -1f else 1f
+                        val cropActive = !showBefore && (
+                            activeTab == ImageEditTab.CROP ||
+                                cropL > 0.005f || cropT > 0.005f || cropR < 0.995f || cropB < 0.995f
+                            )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val swapped = ((rotationDeg.toInt() % 180) != 0)
+                            val effW = (if (swapped) bmp.height else bmp.width).toFloat().coerceAtLeast(1f)
+                            val effH = (if (swapped) bmp.width else bmp.height).toFloat().coerceAtLeast(1f)
+                            val imgAspect = effW / effH
+                            val cw = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                            val ch = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                            val (dispW, dispH) = if (cw / ch > imgAspect) {
+                                (ch * imgAspect) to ch
+                            } else {
+                                cw to (cw / imgAspect)
+                            }
+                            val imgLeft = (cw - dispW) / 2f
+                            val imgTop = (ch - dispH) / 2f
+
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Editing ${file.name}",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = liveColorFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier)
+                                    .graphicsLayer {
+                                        rotationZ = if (showBefore) 0f else rotationDeg
+                                        scaleX = if (!showBefore && flipH) -1f else 1f
+                                        scaleY = if (!showBefore && flipV) -1f else 1f
+                                    }
+                            )
+
+                            if (cropActive) {
+                                var activeHandle by remember { mutableStateOf(CropDragHandle.NONE) }
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (activeTab == ImageEditTab.CROP) {
+                                                Modifier.pointerInput(imgLeft, imgTop, dispW, dispH) {
+                                                    val grabPx = 34.dp.toPx()
+                                                    detectDragGestures(
+                                                        onDragStart = { start ->
+                                                            val bl = imgLeft + cropL * dispW
+                                                            val bt = imgTop + cropT * dispH
+                                                            val br = imgLeft + cropR * dispW
+                                                            val bb = imgTop + cropB * dispH
+                                                            val nearL = abs(start.x - bl) <= grabPx
+                                                            val nearR = abs(start.x - br) <= grabPx
+                                                            val nearT = abs(start.y - bt) <= grabPx
+                                                            val nearB = abs(start.y - bb) <= grabPx
+                                                            val insideX = start.x in bl..br
+                                                            val insideY = start.y in bt..bb
+                                                            activeHandle = when {
+                                                                nearL && nearT -> CropDragHandle.TL
+                                                                nearR && nearT -> CropDragHandle.TR
+                                                                nearL && nearB -> CropDragHandle.BL
+                                                                nearR && nearB -> CropDragHandle.BR
+                                                                nearL && insideY -> CropDragHandle.LEFT
+                                                                nearR && insideY -> CropDragHandle.RIGHT
+                                                                nearT && insideX -> CropDragHandle.TOP
+                                                                nearB && insideX -> CropDragHandle.BOTTOM
+                                                                insideX && insideY -> CropDragHandle.MOVE
+                                                                else -> CropDragHandle.NONE
+                                                            }
+                                                        },
+                                                        onDragEnd = { activeHandle = CropDragHandle.NONE },
+                                                        onDragCancel = { activeHandle = CropDragHandle.NONE },
+                                                        onDrag = { change, drag ->
+                                                            if (activeHandle == CropDragHandle.NONE) return@detectDragGestures
+                                                            change.consume()
+                                                            val dx = drag.x / dispW
+                                                            val dy = drag.y / dispH
+                                                            val minSpan = 0.08f
+                                                            when (activeHandle) {
+                                                                CropDragHandle.TL -> {
+                                                                    cropL = (cropL + dx).coerceIn(0f, cropR - minSpan)
+                                                                    cropT = (cropT + dy).coerceIn(0f, cropB - minSpan)
+                                                                }
+                                                                CropDragHandle.TR -> {
+                                                                    cropR = (cropR + dx).coerceIn(cropL + minSpan, 1f)
+                                                                    cropT = (cropT + dy).coerceIn(0f, cropB - minSpan)
+                                                                }
+                                                                CropDragHandle.BL -> {
+                                                                    cropL = (cropL + dx).coerceIn(0f, cropR - minSpan)
+                                                                    cropB = (cropB + dy).coerceIn(cropT + minSpan, 1f)
+                                                                }
+                                                                CropDragHandle.BR -> {
+                                                                    cropR = (cropR + dx).coerceIn(cropL + minSpan, 1f)
+                                                                    cropB = (cropB + dy).coerceIn(cropT + minSpan, 1f)
+                                                                }
+                                                                CropDragHandle.LEFT -> cropL = (cropL + dx).coerceIn(0f, cropR - minSpan)
+                                                                CropDragHandle.RIGHT -> cropR = (cropR + dx).coerceIn(cropL + minSpan, 1f)
+                                                                CropDragHandle.TOP -> cropT = (cropT + dy).coerceIn(0f, cropB - minSpan)
+                                                                CropDragHandle.BOTTOM -> cropB = (cropB + dy).coerceIn(cropT + minSpan, 1f)
+                                                                CropDragHandle.MOVE -> {
+                                                                    val w = cropR - cropL
+                                                                    val h = cropB - cropT
+                                                                    val nl = (cropL + dx).coerceIn(0f, 1f - w)
+                                                                    val nt = (cropT + dy).coerceIn(0f, 1f - h)
+                                                                    cropL = nl; cropR = nl + w
+                                                                    cropT = nt; cropB = nt + h
+                                                                }
+                                                                CropDragHandle.NONE -> Unit
+                                                            }
+                                                            selectedCrop = ImageCropPreset.MANUAL
+                                                        }
+                                                    )
+                                                }
+                                            } else Modifier
+                                        )
+                                ) {
+                                    val bl = imgLeft + cropL * dispW
+                                    val bt = imgTop + cropT * dispH
+                                    val bw = ((cropR - cropL) * dispW).coerceAtLeast(1f)
+                                    val bh = ((cropB - cropT) * dispH).coerceAtLeast(1f)
+                                    val dim = Color(0x99000000)
+                                    drawRect(dim, Offset.Zero, Size(bl, size.height))
+                                    drawRect(dim, Offset(bl + bw, 0f), Size((size.width - (bl + bw)).coerceAtLeast(0f), size.height))
+                                    drawRect(dim, Offset(bl, 0f), Size(bw, bt))
+                                    drawRect(dim, Offset(bl, bt + bh), Size(bw, (size.height - (bt + bh)).coerceAtLeast(0f)))
+
+                                    // Rule of thirds guides
+                                    val guideColor = Color(0x66FFFFFF)
+                                    drawLine(guideColor, Offset(bl + bw / 3f, bt), Offset(bl + bw / 3f, bt + bh), strokeWidth = 1.2f)
+                                    drawLine(guideColor, Offset(bl + 2f * bw / 3f, bt), Offset(bl + 2f * bw / 3f, bt + bh), strokeWidth = 1.2f)
+                                    drawLine(guideColor, Offset(bl, bt + bh / 3f), Offset(bl + bw, bt + bh / 3f), strokeWidth = 1.2f)
+                                    drawLine(guideColor, Offset(bl, bt + 2f * bh / 3f), Offset(bl + bw, bt + 2f * bh / 3f), strokeWidth = 1.2f)
+
+                                    // Frame border
+                                    drawRect(
+                                        color = Color(0xFFE0B3FF),
+                                        topLeft = Offset(bl, bt),
+                                        size = Size(bw, bh),
+                                        style = Stroke(width = 3f)
+                                    )
+
+                                    // Bold corner handles
+                                    val handleLen = 20.dp.toPx().coerceAtMost(minOf(bw, bh) * 0.4f)
+                                    val hs = 5.dp.toPx()
+                                    val hc = Color.White
+                                    // TL
+                                    drawLine(hc, Offset(bl, bt), Offset(bl + handleLen, bt), strokeWidth = hs)
+                                    drawLine(hc, Offset(bl, bt), Offset(bl, bt + handleLen), strokeWidth = hs)
+                                    // TR
+                                    drawLine(hc, Offset(bl + bw - handleLen, bt), Offset(bl + bw, bt), strokeWidth = hs)
+                                    drawLine(hc, Offset(bl + bw, bt), Offset(bl + bw, bt + handleLen), strokeWidth = hs)
+                                    // BL
+                                    drawLine(hc, Offset(bl, bt + bh), Offset(bl + handleLen, bt + bh), strokeWidth = hs)
+                                    drawLine(hc, Offset(bl, bt + bh - handleLen), Offset(bl, bt + bh), strokeWidth = hs)
+                                    // BR
+                                    drawLine(hc, Offset(bl + bw - handleLen, bt + bh), Offset(bl + bw, bt + bh), strokeWidth = hs)
+                                    drawLine(hc, Offset(bl + bw, bt + bh - handleLen), Offset(bl + bw, bt + bh), strokeWidth = hs)
                                 }
-                        )
-                        if (!showBefore && selectedCrop.ratio != null) {
-                            val cropRatio = selectedCrop.ratio!!
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val containerAspect = size.width / size.height.coerceAtLeast(1f)
-                                val (boxW, boxH) = if (containerAspect > cropRatio) {
-                                    (size.height * cropRatio) to size.height
-                                } else {
-                                    size.width to (size.width / cropRatio)
-                                }
-                                val left = (size.width - boxW) / 2f
-                                val top = (size.height - boxH) / 2f
-                                val dim = Color(0x88000000)
-                                drawRect(dim, Offset.Zero, Size(left, size.height))
-                                drawRect(dim, Offset(left + boxW, 0f), Size(size.width - (left + boxW), size.height))
-                                drawRect(dim, Offset(left, 0f), Size(boxW, top))
-                                drawRect(dim, Offset(left, top + boxH), Size(boxW, size.height - (top + boxH)))
-                                drawRect(
-                                    color = Color(0xFFE0B3FF),
-                                    topLeft = Offset(left, top),
-                                    size = Size(boxW, boxH),
-                                    style = Stroke(width = 3.5f)
-                                )
                             }
                         }
                     } else {
@@ -388,13 +548,27 @@ fun ImageEditorModal(
                                 }
                             }
                             ImageEditTab.CROP -> {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(ImageCropPreset.entries) { crop ->
-                                        FilterChip(
-                                            selected = selectedCrop == crop,
-                                            onClick = { selectedCrop = crop },
-                                            label = { Text(crop.label) }
-                                        )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "Drag corners, edges, or box to crop freely",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(ImageCropPreset.entries) { crop ->
+                                            FilterChip(
+                                                selected = selectedCrop == crop,
+                                                onClick = {
+                                                    selectedCrop = crop
+                                                    if (crop == ImageCropPreset.ORIGINAL) {
+                                                        snapCropToRatio(null)
+                                                    } else if (crop != ImageCropPreset.MANUAL) {
+                                                        snapCropToRatio(crop.ratio)
+                                                    }
+                                                },
+                                                label = { Text(crop.label) }
+                                            )
+                                        }
                                     }
                                 }
                             }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -127,6 +128,7 @@ fun ManagedFileRow(
     onMoveTo: (() -> Unit)? = null,
     onFileInfo: (() -> Unit)? = null,
     onEditImage: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -176,6 +178,15 @@ fun ManagedFileRow(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (file.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
                     if (isActivePlayingTrack) {
                         Text(
                             text = file.name,
@@ -206,7 +217,7 @@ fun ManagedFileRow(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -268,7 +279,8 @@ fun ManagedFileRow(
                         onCopyTo = onCopyTo,
                         onMoveTo = onMoveTo,
                         onFileInfo = onFileInfo,
-                        onEditImage = onEditImage
+                        onEditImage = onEditImage,
+                        onTogglePin = onTogglePin
                     )
                 }
             }
@@ -346,7 +358,8 @@ fun FileOverflowMenu(
     onCopyTo: (() -> Unit)? = null,
     onMoveTo: (() -> Unit)? = null,
     onFileInfo: (() -> Unit)? = null,
-    onEditImage: (() -> Unit)? = null
+    onEditImage: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null
 ) {
     val isEditableDoc = file.extension.lowercase() in EDITABLE_DOCUMENT_EXTENSIONS
     val isImageFile = file.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "bmp", "heic", "heif", "gif")
@@ -412,6 +425,19 @@ fun FileOverflowMenu(
             leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
             onClick = { onDismiss(); onOpenExternal() }
         )
+        if (onTogglePin != null) {
+            DropdownMenuItem(
+                text = { Text(if (file.isPinned) "Unpin from top" else "Pin to top") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.PushPin,
+                        null,
+                        tint = if (file.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                onClick = { onDismiss(); onTogglePin() }
+            )
+        }
         DropdownMenuItem(
             text = { Text(if (file.isStarred) "Remove from Starred" else "Add to Starred") },
             leadingIcon = {
@@ -585,6 +611,8 @@ fun FolderPickerTransferDialog(
     files: List<ManagedFile>,
     isCopy: Boolean,
     defaultRelDir: String = "",
+    titleOverride: String? = null,
+    confirmLabelOverride: String? = null,
     listDirectories: suspend (String) -> List<FolderItem>,
     onCreateFolder: (String, String, () -> Unit) -> Unit,
     onConfirm: (String) -> Unit,
@@ -615,7 +643,7 @@ fun FolderPickerTransferDialog(
         onDismissRequest = onDismiss,
         title = {
             val label = if (files.size == 1) "\"${files.first().name}\"" else "${files.size} items"
-            Text("$actionWord $label to Folder")
+            Text(titleOverride ?: "$actionWord $label to Folder")
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -702,7 +730,7 @@ fun FolderPickerTransferDialog(
                 onClick = { onConfirm(browseRelDir) },
                 modifier = Modifier.testTag(if (isCopy) "confirm_copy_folder_button" else "confirm_move_folder_button")
             ) {
-                Text("$actionWord Here")
+                Text(confirmLabelOverride ?: "$actionWord Here")
             }
         },
         dismissButton = {

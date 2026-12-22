@@ -49,6 +49,7 @@ class UniversalConverterEngine(
         targetFormat: ConversionFormat,
         pdfToDocxMode: PdfToDocxMode = PdfToDocxMode.SMART_HYBRID,
         imageQuality: Int = 90,
+        customOutputDir: File? = null,
         onProgress: (Float, String) -> Unit
     ): Result<ConversionResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -56,11 +57,11 @@ class UniversalConverterEngine(
             val localSource = fileRepository.resolveLocalTempCopy(source)
             val baseName = source.name.substringBeforeLast('.', source.name)
             val srcExt = source.extension.lowercase()
-            val outDir = fileRepository.convertedDir
+            val outDir = (customOutputDir ?: fileRepository.convertedDir).apply { mkdirs() }
 
             when (targetFormat) {
                 ConversionFormat.UNZIP -> {
-                    val destFolder = fileRepository.uniqueTargetFile(outDir, "${baseName}_extracted")
+                    val destFolder = fileRepository.uniqueTargetFile(outDir, baseName)
                     destFolder.mkdirs()
                     val extracted = extractArchive(localSource, srcExt, destFolder, onProgress)
                     ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${destFolder.name}")
@@ -133,12 +134,14 @@ class UniversalConverterEngine(
     suspend fun compressBatchToZip(
         sources: List<ManagedFile>,
         outputBaseName: String,
+        customOutputDir: File? = null,
         onProgress: (Float, String) -> Unit
     ): Result<ConversionResult> = withContext(Dispatchers.IO) {
         runCatching {
             onProgress(0.2f, "Gathering ${sources.size} files…")
             val pairs = sources.map { fileRepository.resolveLocalTempCopy(it) to it.name }
-            val zipOut = fileRepository.uniqueTargetFile(fileRepository.convertedDir, "$outputBaseName.zip")
+            val outDir = (customOutputDir ?: fileRepository.convertedDir).apply { mkdirs() }
+            val zipOut = fileRepository.uniqueTargetFile(outDir, "$outputBaseName.zip")
             onProgress(0.6f, "Compressing archive…")
             zipFiles(pairs, zipOut)
             onProgress(1f, "Done")

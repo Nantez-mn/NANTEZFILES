@@ -728,8 +728,18 @@ class MediaToolsEngine(
         }
     }
 
+    data class CropRectNorm(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    ) {
+        fun isFullFrame(): Boolean =
+            left <= 0.005f && top <= 0.005f && right >= 0.995f && bottom >= 0.995f
+    }
+
     /**
-     * Full RAM-safe image editor export supporting crop aspect ratio, rotation/flip,
+     * Full RAM-safe image editor export supporting manual crop rect, crop aspect ratio, rotation/flip,
      * filter presets (NONE, GRAYSCALE, DARK, WARM, COOL, VINTAGE, VIVID, CONTRAST),
      * brightness/contrast/saturation, and fast box blur.
      */
@@ -741,6 +751,7 @@ class MediaToolsEngine(
         blurLevel: Int = 0,
         filterPreset: String = "NONE",
         cropAspectRatio: Float? = null,
+        cropRectNorm: CropRectNorm? = null,
         rotationDegrees: Float = 0f,
         flipH: Boolean = false,
         flipV: Boolean = false
@@ -768,8 +779,24 @@ class MediaToolsEngine(
                     }
                 }
 
-                // 2. Center crop to target aspect ratio if requested
-                if (cropAspectRatio != null && cropAspectRatio > 0.1f) {
+                // 2. Manual freehand crop rect takes precedence over preset center crop
+                if (cropRectNorm != null && !cropRectNorm.isFullFrame()) {
+                    val l = cropRectNorm.left.coerceIn(0f, 0.98f)
+                    val t = cropRectNorm.top.coerceIn(0f, 0.98f)
+                    val r = cropRectNorm.right.coerceIn(l + 0.02f, 1f)
+                    val b = cropRectNorm.bottom.coerceIn(t + 0.02f, 1f)
+                    val cx = (l * working.width).toInt().coerceIn(0, working.width - 1)
+                    val cy = (t * working.height).toInt().coerceIn(0, working.height - 1)
+                    val cw = ((r - l) * working.width).toInt().coerceIn(1, working.width - cx)
+                    val ch = ((b - t) * working.height).toInt().coerceIn(1, working.height - cy)
+                    if (cw < working.width || ch < working.height) {
+                        val cropped = Bitmap.createBitmap(working, cx, cy, cw, ch)
+                        if (cropped !== working) {
+                            working.recycle()
+                            working = cropped
+                        }
+                    }
+                } else if (cropAspectRatio != null && cropAspectRatio > 0.1f) {
                     val curAspect = working.width.toFloat() / working.height.coerceAtLeast(1).toFloat()
                     val (cw, ch) = if (curAspect > cropAspectRatio) {
                         ((working.height * cropAspectRatio).toInt().coerceIn(1, working.width)) to working.height

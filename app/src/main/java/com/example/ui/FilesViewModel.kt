@@ -102,7 +102,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         "violet_files_db"
     )
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-        .addMigrations(VioletFilesDatabase.MIGRATION_2_3, VioletFilesDatabase.MIGRATION_3_4)
+        .addMigrations(
+            VioletFilesDatabase.MIGRATION_2_3,
+            VioletFilesDatabase.MIGRATION_3_4,
+            VioletFilesDatabase.MIGRATION_4_5
+        )
         .fallbackToDestructiveMigration()
         .build()
 
@@ -401,6 +405,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             if (hasAnyPerm && FileRepository.shouldAutoScanOnLaunch(nonSafeCount, hasInitial, lastScan)) {
                 lastAutoScanRealtimeMs = android.os.SystemClock.elapsedRealtime()
                 performManualScan(silent = true)
+            } else if (hasAnyPerm && nonSafeCount > 0) {
+                performIncrementalDeltaSync()
             }
         }
     }
@@ -474,6 +480,23 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 silent = !permissionTransitionedGranted,
                 force = permissionTransitionedGranted
             )
+        } else if (allowAutoScan && (nowAll || nowMedia) && nonSafeCount > 0) {
+            performIncrementalDeltaSync()
+        }
+    }
+
+    private var lastIncrementalSyncWallMs = uiPrefs.getLong("last_incremental_sync_ms", 0L)
+
+    fun performIncrementalDeltaSync() {
+        if (_isScanning.value) return
+        val nowMs = System.currentTimeMillis()
+        val prevSec = (lastIncrementalSyncWallMs.takeIf { it > 0L } ?: (nowMs - 86_400_000L)) / 1000L
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                fileRepository.syncIncrementalMediaChanges(prevSec)
+                lastIncrementalSyncWallMs = nowMs
+                uiPrefs.edit().putLong("last_incremental_sync_ms", nowMs).apply()
+            }
         }
     }
 
@@ -727,6 +750,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         blurLevel: Int,
         filterPreset: String,
         cropAspectRatio: Float?,
+        cropRectNorm: com.example.converter.MediaToolsEngine.CropRectNorm? = null,
         rotationDegrees: Float,
         flipH: Boolean,
         flipV: Boolean,
@@ -741,6 +765,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 blurLevel = blurLevel,
                 filterPreset = filterPreset,
                 cropAspectRatio = cropAspectRatio,
+                cropRectNorm = cropRectNorm,
                 rotationDegrees = rotationDegrees,
                 flipH = flipH,
                 flipV = flipV
@@ -1078,6 +1103,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun togglePin(file: ManagedFile) {
+        viewModelScope.launch {
+            fileRepository.togglePinned(file)
+            _events.emit(if (!file.isPinned) "Pinned to top" else "Unpinned")
+        }
+    }
+
     fun renameFile(file: ManagedFile, newName: String) {
         viewModelScope.launch {
             fileRepository.renameFile(file, newName)
@@ -1185,7 +1217,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         source: ManagedFile,
         target: ConversionFormat,
         pdfToDocxMode: PdfToDocxMode = PdfToDocxMode.SMART_HYBRID,
-        imageQuality: Int = 90
+        imageQuality: Int = 90,
+        targetRelativeDir: String? = null,
+        onUnzippedRelDir: ((String) -> Unit)? = null
     ) {
         viewModelScope.launch {
             _conversionState.value = _conversionState.value.copy(
@@ -1197,11 +1231,18 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 errorMessage = null
             )
 
+            val customDir: File? = targetRelativeDir?.let { rel ->
+                val clean = rel.trim().trim('/')
+                val root = fileRepository.getPrimaryStorageRoot()
+                (if (clean.isEmpty()) root else File(root, clean)).apply { mkdirs() }
+            }
+
             val result = converterEngine.convertSingleFile(
                 source = source,
                 targetFormat = target,
                 pdfToDocxMode = pdfToDocxMode,
-                imageQuality = imageQuality
+                imageQuality = imageQuality,
+                customOutputDir = customDir
             ) { progress, msg ->
                 _conversionState.value = _conversionState.value.copy(
                     progress = progress,
@@ -1219,6 +1260,17 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     lastSummary = conv.summary
                 )
                 _events.emit(conv.summary)
+                if (target == ConversionFormat.UNZIP && onUnzippedRelDir != null) {
+                    val primaryRoot = fileRepository.getPrimaryStorageRoot().absolutePath.trimEnd('/')
+                    val firstParent = conv.outputFiles.firstOrNull()?.parentFile?.absolutePath
+                        ?: customDir?.absolutePath
+                    val relToOpen = when {
+                        firstParent != null && firstParent.startsWith("$primaryRoot/") -> firstParent.removePrefix("$primaryRoot/")
+                        !targetRelativeDir.isNullOrBlank() -> targetRelativeDir.trim().trim('/')
+                        else -> ""
+                    }
+                    onUnzippedRelDir(relToOpen)
+                }
             }.onFailure { err ->
                 _conversionState.value = _conversionState.value.copy(
                     isConverting = false,
@@ -1293,7 +1345,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runBatchZip(sources: List<ManagedFile>, outputName: String) {
+    fun runBatchZip(
+        sources: List<ManagedFile>,
+        outputName: String,
+        targetRelativeDir: String? = null
+    ) {
         if (sources.isEmpty()) return
         viewModelScope.launch {
             _conversionState.value = _conversionState.value.copy(
@@ -1304,7 +1360,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 lastSummary = null,
                 errorMessage = null
             )
-            converterEngine.compressBatchToZip(sources, outputName) { p, m ->
+            val customDir: File? = targetRelativeDir?.let { rel ->
+                val clean = rel.trim().trim('/')
+                val root = fileRepository.getPrimaryStorageRoot()
+                (if (clean.isEmpty()) root else File(root, clean)).apply { mkdirs() }
+            }
+            converterEngine.compressBatchToZip(sources, outputName, customDir) { p, m ->
                 _conversionState.value = _conversionState.value.copy(progress = p, statusMessage = m)
             }.onSuccess { conv ->
                 val registered = registerAllOutputs(conv.outputFiles, "${sources.size} files", "MULTI", "ZIP", conv.summary)
@@ -1357,7 +1418,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             option: SortOption,
             randomSeed: Long = 0L
         ): List<ManagedFile> {
-            return when (option) {
+            val baseSorted = when (option) {
                 SortOption.DATE_DESC -> list.sortedByDescending { it.lastModified }
                 SortOption.DATE_ASC -> list.sortedBy { it.lastModified }
                 SortOption.NAME_ASC -> list.sortedBy { it.name.lowercase() }
@@ -1375,6 +1436,14 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            if (baseSorted.none { it.isPinned }) return baseSorted
+            val pinned = ArrayList<ManagedFile>()
+            val unpinned = ArrayList<ManagedFile>(baseSorted.size)
+            for (item in baseSorted) {
+                if (item.isPinned) pinned.add(item) else unpinned.add(item)
+            }
+            pinned.addAll(unpinned)
+            return pinned
         }
     }
 }

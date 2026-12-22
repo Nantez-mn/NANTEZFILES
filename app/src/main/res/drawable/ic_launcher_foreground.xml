@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="76dp"
-        android:height="76dp"
-        android:drawable="@drawable/ic_nantezfiles_logo_1797744357597"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist bold Moroccan blue letter N centered inside the 66dp safe zone -->
+    <path
+        android:fillColor="#0F52BA"
+        android:pathData="M33,28 L44.5,28 L64.5,62.2 L64.5,28 L75,28 L75,80 L63.5,80 L43.5,45.8 L43.5,80 L33,80 Z" />
+</vector>

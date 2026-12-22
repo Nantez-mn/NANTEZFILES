@@ -8,8 +8,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
@@ -85,6 +86,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -176,10 +178,19 @@ fun FileBrowserScreen(
     onCopyFilesToFolder: (List<ManagedFile>, String) -> Unit = { _, _ -> },
     initialIsGrid: Boolean? = null,
     onGridModeChange: (Boolean) -> Unit = {},
-    onEditImage: (ManagedFile) -> Unit = {}
+    onEditImage: (ManagedFile) -> Unit = {},
+    onTogglePin: (ManagedFile) -> Unit = {},
+    initialRelDir: String? = null,
+    onConsumeInitialRelDir: () -> Unit = {}
 ) {
     val scopeKeyTag = scope.toString()
     var currentRelDir by rememberSaveable(scopeKeyTag) { mutableStateOf("") }
+    LaunchedEffect(scope, initialRelDir) {
+        if (scope is BrowserScope.InternalStorage && !initialRelDir.isNullOrBlank()) {
+            currentRelDir = initialRelDir.trim().trim('/')
+            onConsumeInitialRelDir()
+        }
+    }
     var dirRefreshTick by remember { mutableIntStateOf(0) }
     var showSortMenu by remember { mutableStateOf(false) }
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
@@ -707,7 +718,46 @@ fun FileBrowserScreen(
             }
 
             val listState = rememberLazyListState()
-            Box(
+            var savedAllScrollIndex by rememberSaveable(scopeKeyTag) { mutableIntStateOf(0) }
+            var savedAllScrollOffset by rememberSaveable(scopeKeyTag) { mutableIntStateOf(0) }
+            var prevFolderChip by rememberSaveable(scopeKeyTag) { mutableStateOf("All") }
+            var prevSortKey by rememberSaveable(scopeKeyTag) { mutableStateOf(currentSortOption.name) }
+            var prevDocTypeKey by rememberSaveable(scopeKeyTag) { mutableStateOf(selectedDocType) }
+
+            LaunchedEffect(currentSortOption) {
+                if (prevSortKey != currentSortOption.name) {
+                    prevSortKey = currentSortOption.name
+                    savedAllScrollIndex = 0
+                    savedAllScrollOffset = 0
+                    listState.scrollToItem(0)
+                }
+            }
+
+            LaunchedEffect(selectedDocType) {
+                if (prevDocTypeKey != selectedDocType) {
+                    prevDocTypeKey = selectedDocType
+                    listState.scrollToItem(0)
+                }
+            }
+
+            LaunchedEffect(selectedFolderCategory) {
+                if (prevFolderChip != selectedFolderCategory) {
+                    if (prevFolderChip == "All") {
+                        savedAllScrollIndex = listState.firstVisibleItemIndex
+                        savedAllScrollOffset = listState.firstVisibleItemScrollOffset
+                    }
+                    prevFolderChip = selectedFolderCategory
+                    if (selectedFolderCategory == "All") {
+                        listState.scrollToItem(savedAllScrollIndex, savedAllScrollOffset)
+                    } else {
+                        listState.scrollToItem(0)
+                    }
+                }
+            }
+
+            PullToRefreshBox(
+                isRefreshing = uiState.isScanning,
+                onRefresh = onManualRescan,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -978,6 +1028,7 @@ fun FileBrowserScreen(
                                     onCopyTo = { pendingTransferFolderFiles = listOf(track) to true },
                                     onMoveTo = { pendingTransferFolderFiles = listOf(track) to false },
                                     onFileInfo = { infoTargetFile = track },
+                                    onTogglePin = { onTogglePin(track) },
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
@@ -1062,6 +1113,7 @@ fun FileBrowserScreen(
                                 onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
                                 onFileInfo = { infoTargetFile = file },
                                 onEditImage = { onEditImage(file) },
+                                onTogglePin = { onTogglePin(file) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1113,7 +1165,8 @@ fun FileBrowserScreen(
                         onCopyTo = { pendingTransferFolderFiles = listOf(file) to true },
                         onMoveTo = { pendingTransferFolderFiles = listOf(file) to false },
                         onFileInfo = { infoTargetFile = file },
-                        onEditImage = { onEditImage(file) }
+                        onEditImage = { onEditImage(file) },
+                        onTogglePin = { onTogglePin(file) }
                     )
                 }
             }
@@ -1461,6 +1514,7 @@ private fun BrowserGridFileCard(
     onMoveTo: (() -> Unit)? = null,
     onFileInfo: (() -> Unit)? = null,
     onEditImage: (() -> Unit)? = null,
+    onTogglePin: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1555,7 +1609,8 @@ private fun BrowserGridFileCard(
                         onCopyTo = onCopyTo,
                         onMoveTo = onMoveTo,
                         onFileInfo = onFileInfo,
-                        onEditImage = onEditImage
+                        onEditImage = onEditImage,
+                        onTogglePin = onTogglePin
                     )
                 }
             }
@@ -1568,6 +1623,24 @@ private fun BrowserGridFileCard(
                         .align(Alignment.TopStart)
                         .padding(if (compactFourCol) 6.dp else 10.dp)
                 )
+            } else if (file.isPinned) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (compactFourCol) 4.dp else 8.dp)
+                        .size(if (compactFourCol) 18.dp else 22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(if (compactFourCol) 11.dp else 13.dp)
+                        )
+                    }
+                }
             }
 
             if (hideFilenameShowSizeOnly) {
@@ -1685,34 +1758,33 @@ private fun FastScrollEdgeBar(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(totalItems, maxTravelPx) {
-                        detectVerticalDragGestures(
-                            onDragStart = { offset ->
-                                isDragging = true
-                                isVisible = true
-                                activityTick++
-                                jumpToFraction(offset.y)
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                activityTick++
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                activityTick++
-                            },
-                            onVerticalDrag = { change, _ ->
-                                change.consume()
-                                activityTick++
-                                jumpToFraction(change.position.y)
-                            }
-                        )
-                    }
-                    .pointerInput(totalItems, maxTravelPx) {
-                        detectTapGestures { offset ->
+                    .pointerInput(totalItems, maxTravelPx, offsetYPx) {
+                        val thumbPx = thumbHeightDp.toPx()
+                        val grabPadPx = 18.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val currentThumbTop = (if (isDragging) dragFraction else scrollFraction) * maxTravelPx
+                            val hitThumb = down.position.y >= (currentThumbTop - grabPadPx) &&
+                                down.position.y <= (currentThumbTop + thumbPx + grabPadPx)
+                            if (!hitThumb) return@awaitEachGesture
+                            down.consume()
+                            isDragging = true
                             isVisible = true
                             activityTick++
-                            jumpToFraction(offset.y)
+                            jumpToFraction(down.position.y - thumbPx / 2f)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    change.consume()
+                                    activityTick++
+                                    jumpToFraction(change.position.y - thumbPx / 2f)
+                                }
+                            } finally {
+                                isDragging = false
+                                activityTick++
+                            }
                         }
                     }
             ) {

@@ -49,6 +49,7 @@ data class ManagedFile(
     val origin: FileOrigin,
     val isInDownloads: Boolean = false,
     val isStarred: Boolean = false,
+    val isPinned: Boolean = false,
     val isInSafeFolder: Boolean = false,
     val sourceTag: String = "Local"
 )

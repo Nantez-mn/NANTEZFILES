@@ -63,6 +63,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -74,6 +75,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +106,7 @@ import com.example.ui.components.RenameFileDialog
 import com.example.ui.theme.AppThemeMode
 import com.example.util.FileUtils
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FilesHomeScreen(
     uiState: FilesUiState,
@@ -143,7 +146,8 @@ fun FilesHomeScreen(
     onMoveTo: (ManagedFile) -> Unit = {},
     onBatchCopyTo: (List<ManagedFile>) -> Unit = {},
     onBatchMoveTo: (List<ManagedFile>) -> Unit = {},
-    onEditImage: (ManagedFile) -> Unit = {}
+    onEditImage: (ManagedFile) -> Unit = {},
+    onTogglePin: (ManagedFile) -> Unit = {}
 ) {
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
@@ -205,6 +209,13 @@ fun FilesHomeScreen(
                     onManualRescan = onManualRescan
                 )
 
+                PullToRefreshBox(
+                    isRefreshing = uiState.isScanning,
+                    onRefresh = onManualRescan,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -339,7 +350,8 @@ fun FilesHomeScreen(
                                 onCopyTo = { onCopyTo(file) },
                                 onMoveTo = { onMoveTo(file) },
                                 onFileInfo = { infoTargetFile = file },
-                                onEditImage = { onEditImage(file) }
+                                onEditImage = { onEditImage(file) },
+                                onTogglePin = { onTogglePin(file) }
                             )
                         }
                     }
@@ -459,7 +471,8 @@ fun FilesHomeScreen(
                                             onCopyTo = { onCopyTo(file) },
                                             onMoveTo = { onMoveTo(file) },
                                             onFileInfo = { infoTargetFile = file },
-                                            onEditImage = { onEditImage(file) }
+                                            onEditImage = { onEditImage(file) },
+                                            onTogglePin = { onTogglePin(file) }
                                         )
                                     }
                                 }
@@ -614,6 +627,7 @@ fun FilesHomeScreen(
                         }
                     }
                 }
+            }
             }
             }
 
@@ -844,7 +858,8 @@ private fun RecentFileCard(
     onCopyTo: () -> Unit,
     onMoveTo: () -> Unit,
     onFileInfo: () -> Unit,
-    onEditImage: () -> Unit
+    onEditImage: () -> Unit,
+    onTogglePin: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -912,7 +927,8 @@ private fun RecentFileCard(
                     onCopyTo = onCopyTo,
                     onMoveTo = onMoveTo,
                     onFileInfo = onFileInfo,
-                    onEditImage = onEditImage
+                    onEditImage = onEditImage,
+                    onTogglePin = onTogglePin
                 )
             }
 

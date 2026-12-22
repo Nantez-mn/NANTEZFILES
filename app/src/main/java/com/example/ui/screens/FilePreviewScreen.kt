@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Xml
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -38,6 +39,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
@@ -64,9 +67,11 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -99,11 +104,15 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -130,16 +139,27 @@ import com.example.converter.ParsedLatexDocument
 import com.example.converter.PdfEngine
 import com.example.converter.UniversalConverterEngine
 import com.example.data.FileRepository
+import com.example.model.FolderItem
 import com.example.model.ManagedFile
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.FileInfoDialog
 import com.example.ui.components.FileTypeBadgeIcon
+import com.example.ui.components.FolderPickerTransferDialog
 import com.example.ui.components.InAppMediaPlayer
 import com.example.ui.components.MediaFormats
 import com.example.util.FileUtils
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.util.zip.ZipFile
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 private sealed interface PreviewContent {
@@ -185,9 +205,16 @@ fun FilePreviewScreen(
     onDeleteAndExit: (ManagedFile) -> Unit,
     onCopyTo: (ManagedFile) -> Unit = {},
     onMoveTo: (ManagedFile) -> Unit = {},
-    onEditImage: (ManagedFile) -> Unit = {}
+    onEditImage: (ManagedFile) -> Unit = {},
+    onTogglePin: (ManagedFile) -> Unit = {},
+    listDirectories: suspend (String) -> List<FolderItem> = { emptyList() },
+    onCreateFolder: (String, String, () -> Unit) -> Unit = { _, _, _ -> },
+    onUnzipToFolder: (ManagedFile, String) -> Unit = { f, _ -> onQuickConvert(f, ConversionFormat.UNZIP) }
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    val extractScope = rememberCoroutineScope()
     val ext = file.extension.lowercase()
     val canEdit = ext in EDITABLE_EXTS
     val isImageFile = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
@@ -206,6 +233,9 @@ fun FilePreviewScreen(
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showFileInfo by remember { mutableStateOf(false) }
+    var showUnzipPicker by remember { mutableStateOf(false) }
+    var extractedTextDialog by remember { mutableStateOf<String?>(null) }
+    var isExtractingText by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var menuInteractTick by remember { mutableIntStateOf(0) }
     var isTouchingMenu by remember { mutableStateOf(false) }
@@ -216,8 +246,10 @@ fun FilePreviewScreen(
     var isTouchingPhotoBar by remember { mutableStateOf(false) }
     val photoBarScrollState = rememberScrollState()
 
-    BackHandler(enabled = showFileInfo || showDeleteConfirm || menuExpanded) {
+    BackHandler(enabled = extractedTextDialog != null || showUnzipPicker || showFileInfo || showDeleteConfirm || menuExpanded) {
         when {
+            extractedTextDialog != null -> extractedTextDialog = null
+            showUnzipPicker -> showUnzipPicker = false
             showFileInfo -> showFileInfo = false
             showDeleteConfirm -> showDeleteConfirm = false
             menuExpanded -> menuExpanded = false
@@ -281,13 +313,25 @@ fun FilePreviewScreen(
                         val local = fileRepository.resolveLocalTempCopy(file)
                         PreviewContent.DocxBlocks(OoxmlBuilders.readDocx(local))
                     }
+                    ext == "odt" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.DocxBlocks(readOdtBlocks(local))
+                    }
                     ext == "pptx" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
                         PreviewContent.PptxSlides(OoxmlBuilders.readPptx(local))
                     }
+                    ext == "odp" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.PptxSlides(readOdpSlides(local))
+                    }
                     ext == "xlsx" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
                         PreviewContent.SpreadsheetGrid(OoxmlBuilders.readXlsx(local))
+                    }
+                    ext == "ods" -> {
+                        val local = fileRepository.resolveLocalTempCopy(file)
+                        PreviewContent.SpreadsheetGrid(readOdsRows(local))
                     }
                     ext == "csv" || ext == "tsv" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
@@ -465,12 +509,34 @@ fun FilePreviewScreen(
                                     var moved = false
                                     var wasMultiTouch = false
                                     var didTriggerSwipe = false
+                                    var didTriggerLongPress = false
+                                    val longPressJob = photoGestureScope.launch {
+                                        delay(1500L)
+                                        if (!moved && !wasMultiTouch && !didTriggerSwipe) {
+                                            didTriggerLongPress = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            isExtractingText = true
+                                            val recognized = recognizeTextFromImage(context, FileUtils.bestReadableUri(file))
+                                            isExtractingText = false
+                                            if (recognized.isNotBlank()) {
+                                                extractedTextDialog = recognized
+                                            } else {
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    "No readable text found in image",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                    try {
                                     while (true) {
                                         val event = awaitPointerEvent()
                                         val activePointers = event.changes.filter { it.pressed }
                                         if (activePointers.size >= 2) {
                                             wasMultiTouch = true
                                             moved = true
+                                            longPressJob.cancel()
                                             val zoomDelta = event.calculateZoom()
                                             val panDelta = event.calculatePan()
                                             val nextScale = (zoomScale * zoomDelta).coerceIn(1f, 5f)
@@ -488,6 +554,8 @@ fun FilePreviewScreen(
                                             ?: event.changes.firstOrNull()
                                             ?: break
                                         if (event.changes.none { it.pressed }) {
+                                            longPressJob.cancel()
+                                            if (didTriggerLongPress) break
                                             if (!moved && !wasMultiTouch && !didTriggerSwipe && !change.isConsumed) {
                                                 val xFrac = down.position.x / widthPx.coerceAtLeast(1f)
                                                 val edgeZone = if (zoomScale <= 1.05f) {
@@ -540,6 +608,7 @@ fun FilePreviewScreen(
                                         accumDy += delta.y
                                         if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
                                             moved = true
+                                            longPressJob.cancel()
                                         }
                                         if (zoomScale > 1.05f) {
                                             if (moved) {
@@ -558,6 +627,9 @@ fun FilePreviewScreen(
                                                 }
                                             }
                                         }
+                                    }
+                                    } finally {
+                                        longPressJob.cancel()
                                     }
                                 }
                             },
@@ -792,7 +864,43 @@ fun FilePreviewScreen(
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 tonalElevation = 2.dp,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.pointerInput(file.id, idx) {
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val longPressTriggered = withTimeoutOrNull(1500L) {
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                if (ev.changes.count { it.pressed } > 1) return@withTimeoutOrNull false
+                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
+                                                if (!ch.pressed) return@withTimeoutOrNull false
+                                                val dist = (ch.position - down.position).getDistance()
+                                                if (dist > touchSlop) return@withTimeoutOrNull false
+                                            }
+                                        }
+                                        if (longPressTriggered == null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            extractScope.launch {
+                                                isExtractingText = true
+                                                val text = withContext(Dispatchers.IO) {
+                                                    val local = runCatching { fileRepository.resolveLocalTempCopy(file) }.getOrNull()
+                                                    if (local != null) PdfEngine.extractPdfPageText(local, idx) else ""
+                                                }
+                                                isExtractingText = false
+                                                if (text.isNotBlank()) {
+                                                    extractedTextDialog = text
+                                                } else {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        "No selectable text on page ${idx + 1}",
+                                                        android.widget.Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             ) {
                                 Column {
                                     Image(
@@ -802,7 +910,7 @@ fun FilePreviewScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text(
-                                        text = "Page ${idx + 1} of ${state.pages.size}",
+                                        text = "Page ${idx + 1} of ${state.pages.size} · Hold 1.5s to copy text",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(8.dp)
@@ -974,7 +1082,7 @@ fun FilePreviewScreen(
                                         )
                                     }
                                     Button(
-                                        onClick = { onQuickConvert(file, ConversionFormat.UNZIP) },
+                                        onClick = { showUnzipPicker = true },
                                         modifier = Modifier.testTag("archive_unzip_button")
                                     ) {
                                         Icon(Icons.Rounded.Unarchive, null, modifier = Modifier.size(16.dp))
@@ -1294,10 +1402,10 @@ fun FilePreviewScreen(
                     if (isArchiveFile) {
                         PreviewMenuActionRow(
                             icon = Icons.Rounded.Unarchive,
-                            label = "Unzip / Extract All",
+                            label = "Unzip to folder…",
                             onClick = {
                                 menuExpanded = false
-                                onQuickConvert(file, ConversionFormat.UNZIP)
+                                showUnzipPicker = true
                             }
                         )
                     }
@@ -1362,6 +1470,14 @@ fun FilePreviewScreen(
                         }
                     )
                     PreviewMenuActionRow(
+                        icon = Icons.Rounded.PushPin,
+                        label = if (file.isPinned) "Unpin from top" else "Pin to top",
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePin(file)
+                        }
+                    )
+                    PreviewMenuActionRow(
                         icon = if (file.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
                         label = if (file.isStarred) "Remove from Starred" else "Add to Starred",
                         onClick = {
@@ -1397,6 +1513,80 @@ fun FilePreviewScreen(
         FileInfoDialog(
             file = file,
             onDismiss = { showFileInfo = false }
+        )
+    }
+
+    if (showUnzipPicker) {
+        FolderPickerTransferDialog(
+            files = listOf(file),
+            isCopy = true,
+            defaultRelDir = file.relativePath.substringBeforeLast('/', ""),
+            titleOverride = "Unzip \"${file.name}\" to Folder",
+            confirmLabelOverride = "Extract Here",
+            listDirectories = listDirectories,
+            onCreateFolder = onCreateFolder,
+            onConfirm = { destRelDir ->
+                showUnzipPicker = false
+                onUnzipToFolder(file, destRelDir)
+            },
+            onDismiss = { showUnzipPicker = false }
+        )
+    }
+
+    if (isExtractingText) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Reading text…") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text("Extracting text for copying…")
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    extractedTextDialog?.let { text ->
+        AlertDialog(
+            onDismissRequest = { extractedTextDialog = null },
+            title = { Text("Extracted Text") },
+            text = {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(text))
+                        android.widget.Toast.makeText(context, "Text copied", android.widget.Toast.LENGTH_SHORT).show()
+                        extractedTextDialog = null
+                    },
+                    modifier = Modifier.testTag("copy_extracted_text_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { extractedTextDialog = null }) {
+                    Text("Close")
+                }
+            }
         )
     }
 }
@@ -1518,4 +1708,196 @@ private fun DocxBlocksLazyList(
             }
         }
     }
+}
+
+private suspend fun recognizeTextFromImage(context: Context, uri: android.net.Uri): String {
+    return runCatching {
+        val image = withContext(Dispatchers.IO) { InputImage.fromFilePath(context, uri) }
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        if (cont.isActive) cont.resume(result.text.trim())
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+            }
+        } finally {
+            runCatching { recognizer.close() }
+        }
+    }.getOrDefault("")
+}
+
+private fun readOdpSlides(file: File): List<OoxmlBuilders.PptxSlide> {
+    val slides = mutableListOf<OoxmlBuilders.PptxSlide>()
+    runCatching {
+        ZipFile(file).use { zip ->
+            val entry = zip.getEntry("content.xml") ?: return emptyList()
+            zip.getInputStream(entry).use { input ->
+                val parser = Xml.newPullParser()
+                parser.setInput(input, "UTF-8")
+                var inPage = false
+                var inText = false
+                val pageLines = mutableListOf<String>()
+                val buf = StringBuilder()
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    val tag = parser.name?.substringAfter(':') ?: ""
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            if (tag == "page") {
+                                inPage = true
+                                pageLines.clear()
+                            } else if (inPage && (tag == "p" || tag == "h")) {
+                                inText = true
+                                buf.clear()
+                            } else if (inText && tag == "s") {
+                                buf.append(' ')
+                            } else if (inText && tag == "tab") {
+                                buf.append('\t')
+                            }
+                        }
+                        XmlPullParser.TEXT -> {
+                            if (inText) buf.append(parser.text.orEmpty())
+                        }
+                        XmlPullParser.END_TAG -> {
+                            if (inText && (tag == "p" || tag == "h")) {
+                                val line = buf.toString().trim()
+                                if (line.isNotEmpty()) pageLines.add(line)
+                                inText = false
+                            } else if (tag == "page" && inPage) {
+                                val slideTitle = pageLines.firstOrNull().orEmpty().ifBlank { "Slide ${slides.size + 1}" }
+                                val bullets = if (pageLines.size > 1) pageLines.drop(1) else emptyList()
+                                slides.add(
+                                    OoxmlBuilders.PptxSlide(
+                                        title = slideTitle,
+                                        subtitle = "",
+                                        bullets = bullets,
+                                        accentHex = "0F52BA"
+                                    )
+                                )
+                                inPage = false
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+        }
+    }
+    return slides.ifEmpty {
+        listOf(OoxmlBuilders.PptxSlide("No readable slide text", "", emptyList(), "0F52BA"))
+    }
+}
+
+private fun readOdtBlocks(file: File): List<DocxBlock> {
+    val blocks = mutableListOf<DocxBlock>()
+    runCatching {
+        ZipFile(file).use { zip ->
+            val entry = zip.getEntry("content.xml") ?: return emptyList()
+            zip.getInputStream(entry).use { input ->
+                val parser = Xml.newPullParser()
+                parser.setInput(input, "UTF-8")
+                var inText = false
+                var isHeading = false
+                var headingLevel = 1
+                val buf = StringBuilder()
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    val tag = parser.name?.substringAfter(':') ?: ""
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            if (tag == "h" || tag == "p") {
+                                inText = true
+                                isHeading = (tag == "h")
+                                headingLevel = parser.getAttributeValue(null, "outline-level")?.toIntOrNull() ?: 1
+                                buf.clear()
+                            } else if (inText && tag == "s") {
+                                buf.append(' ')
+                            } else if (inText && tag == "tab") {
+                                buf.append('\t')
+                            }
+                        }
+                        XmlPullParser.TEXT -> if (inText) buf.append(parser.text.orEmpty())
+                        XmlPullParser.END_TAG -> {
+                            if (inText && (tag == "h" || tag == "p")) {
+                                val text = buf.toString().trim()
+                                if (text.isNotEmpty()) {
+                                    if (isHeading) {
+                                        blocks.add(DocxBlock.Heading(headingLevel.coerceIn(1, 3), text))
+                                    } else {
+                                        blocks.add(DocxBlock.Paragraph(listOf(com.example.converter.DocxRun(text))))
+                                    }
+                                }
+                                inText = false
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+        }
+    }
+    return blocks.ifEmpty {
+        listOf(DocxBlock.Paragraph(listOf(com.example.converter.DocxRun("No readable document text found."))))
+    }
+}
+
+private fun readOdsRows(file: File): List<List<String>> {
+    val rows = mutableListOf<List<String>>()
+    runCatching {
+        ZipFile(file).use { zip ->
+            val entry = zip.getEntry("content.xml") ?: return emptyList()
+            zip.getInputStream(entry).use { input ->
+                val parser = Xml.newPullParser()
+                parser.setInput(input, "UTF-8")
+                var inRow = false
+                var inCell = false
+                var inText = false
+                var currentRow = mutableListOf<String>()
+                var cellBuf = StringBuilder()
+                var repeatCount = 1
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT && rows.size < 300) {
+                    val tag = parser.name?.substringAfter(':') ?: ""
+                    when (event) {
+                        XmlPullParser.START_TAG -> {
+                            if (tag == "table-row") {
+                                inRow = true
+                                currentRow = mutableListOf()
+                            } else if (inRow && tag == "table-cell") {
+                                inCell = true
+                                cellBuf.clear()
+                                repeatCount = (parser.getAttributeValue(null, "number-columns-repeated")?.toIntOrNull() ?: 1).coerceIn(1, 20)
+                            } else if (inCell && tag == "p") {
+                                inText = true
+                            }
+                        }
+                        XmlPullParser.TEXT -> if (inText) cellBuf.append(parser.text.orEmpty())
+                        XmlPullParser.END_TAG -> {
+                            if (inText && tag == "p") {
+                                inText = false
+                            } else if (inCell && tag == "table-cell") {
+                                val cellText = cellBuf.toString().trim()
+                                repeat(repeatCount) {
+                                    if (currentRow.size < 32) currentRow.add(cellText)
+                                }
+                                inCell = false
+                            } else if (inRow && tag == "table-row") {
+                                while (currentRow.isNotEmpty() && currentRow.last().isEmpty()) {
+                                    currentRow.removeAt(currentRow.lastIndex)
+                                }
+                                if (currentRow.isNotEmpty()) rows.add(currentRow)
+                                inRow = false
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+        }
+    }
+    return rows.ifEmpty { listOf(listOf("No spreadsheet cells found.")) }
 }

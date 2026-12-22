@@ -68,11 +68,28 @@ class StorageWatcher(
         return prev == null || (now - prev) >= 650L
     }
 
+    private val lastDeltaEpochSec = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() / 1000L - 30L)
+    private var deltaRunnable: Runnable? = null
+
+    private fun scheduleIncrementalDeltaSync() {
+        deltaRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            val since = lastDeltaEpochSec.getAndSet(System.currentTimeMillis() / 1000L)
+            scope.launch {
+                runCatching { fileRepository.syncIncrementalMediaChanges(since) }
+            }
+        }
+        deltaRunnable = r
+        mainHandler.postDelayed(r, 850L)
+    }
+
     private fun registerMediaContentObserver() {
         val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                if (uri == null) return
-                // Only perform single-item sync when URI identifies a specific media row (ends with numeric ID)
+                if (uri == null) {
+                    scheduleIncrementalDeltaSync()
+                    return
+                }
                 val lastSegment = uri.lastPathSegment
                 if (lastSegment != null && lastSegment.all { it.isDigit() }) {
                     val key = uri.toString()
@@ -81,6 +98,10 @@ class StorageWatcher(
                             fileRepository.syncSingleMediaUri(uri)
                         }
                     }
+                } else {
+                    // Android 10+ / One UI frequently emits collection URIs without numeric IDs:
+                    // run a tiny DATE_MODIFIED delta query (~5-15ms) instead of ignoring new files.
+                    scheduleIncrementalDeltaSync()
                 }
             }
         }

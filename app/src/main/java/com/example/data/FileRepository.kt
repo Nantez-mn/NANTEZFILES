@@ -243,30 +243,38 @@ class FileRepository(
                 if (row.mediaContentUri.isNotBlank()) add(row.mediaContentUri)
             }
         }
+        val pinnedRows = cachedFileDao.getPinnedKeys()
+        val pinnedIds = HashSet<String>(pinnedRows.size * 2 + 8).apply {
+            for (row in pinnedRows) {
+                add(row.id)
+                add(normalizeStoragePath(row.id, primaryRootPath))
+                if (row.mediaContentUri.isNotBlank()) add(row.mediaContentUri)
+            }
+        }
+        val existingNonSafeIds = HashSet<String>(cachedFileDao.getNonSafeIds())
 
         val seenDiskPaths = HashSet<String>(4096)
         val seenMediaUris = HashSet<String>(4096)
+        val seenEntityIds = HashSet<String>(4096)
         val nonSafeBatch = ArrayList<CachedFileEntity>(FIRST_SCAN_BATCH_SIZE)
         val safeEntries = ArrayList<CachedFileEntity>()
-        var clearedNonSafe = false
+        var flushedFirstBatch = false
         var totalIndexed = 0
 
         suspend fun flushNonSafeBatch(force: Boolean) {
             if (nonSafeBatch.isEmpty()) return
-            val threshold = if (!clearedNonSafe) FIRST_SCAN_BATCH_SIZE else SCAN_BATCH_SIZE
+            val threshold = if (!flushedFirstBatch) FIRST_SCAN_BATCH_SIZE else SCAN_BATCH_SIZE
             if (!force && nonSafeBatch.size < threshold) return
-            if (!clearedNonSafe) {
-                cachedFileDao.clearNonSafeFiles()
-                clearedNonSafe = true
-            }
+            flushedFirstBatch = true
             cachedFileDao.upsertAll(nonSafeBatch.toList())
             nonSafeBatch.clear()
         }
 
         suspend fun recordNonSafe(entity: CachedFileEntity) {
+            seenEntityIds.add(entity.id)
             nonSafeBatch.add(entity)
             totalIndexed++
-            val threshold = if (!clearedNonSafe) FIRST_SCAN_BATCH_SIZE else SCAN_BATCH_SIZE
+            val threshold = if (!flushedFirstBatch) FIRST_SCAN_BATCH_SIZE else SCAN_BATCH_SIZE
             if (nonSafeBatch.size >= threshold) {
                 flushNonSafeBatch(force = false)
             }
@@ -314,6 +322,7 @@ class FileRepository(
                 hasAllFiles = hasAllFiles,
                 primaryRootPath = primaryRootPath,
                 starredIds = starredIds,
+                pinnedIds = pinnedIds,
                 seenDiskPaths = seenDiskPaths,
                 seenMediaUris = seenMediaUris,
                 onEntity = { entity -> recordNonSafe(entity) },
@@ -341,6 +350,7 @@ class FileRepository(
                 hasAllFiles = hasAllFiles,
                 primaryRootPath = primaryRootPath,
                 starredIds = starredIds,
+                pinnedIds = pinnedIds,
                 seenDiskPaths = seenDiskPaths,
                 seenMediaUris = seenMediaUris,
                 onEntity = { entity -> recordNonSafe(entity) },
@@ -366,6 +376,7 @@ class FileRepository(
                     root = rootDir,
                     primaryRootPath = primaryRootPath,
                     starredIds = starredIds,
+                    pinnedIds = pinnedIds,
                     seenDiskPaths = seenDiskPaths,
                     visitedDirs = visitedDirs,
                     onEntity = { entity -> recordNonSafe(entity) },
@@ -387,6 +398,7 @@ class FileRepository(
             isSafe = false,
             primaryRootPath = primaryRootPath,
             starredIds = starredIds,
+            pinnedIds = pinnedIds,
             seenDiskPaths = seenDiskPaths,
             visitedDirs = vaultVisitedDirs,
             onEntity = { entity -> recordNonSafe(entity) }
@@ -398,6 +410,7 @@ class FileRepository(
             isSafe = true,
             primaryRootPath = primaryRootPath,
             starredIds = starredIds,
+            pinnedIds = pinnedIds,
             seenDiskPaths = seenDiskPaths,
             visitedDirs = vaultVisitedDirs,
             onEntity = { entity ->
@@ -406,8 +419,13 @@ class FileRepository(
             }
         )
 
-        // Only clears/updates non-safe index if at least 1 non-safe entry was discovered
         flushNonSafeBatch(force = true)
+        if (seenEntityIds.isNotEmpty() && existingNonSafeIds.isNotEmpty()) {
+            val staleIds = existingNonSafeIds.filterNot { seenEntityIds.contains(it) }
+            staleIds.chunked(500).forEach { chunk ->
+                cachedFileDao.deleteByIds(chunk)
+            }
+        }
 
         if (safeEntries.isNotEmpty()) {
             safeEntries.chunked(500).forEach { chunk ->
@@ -667,6 +685,7 @@ class FileRepository(
             origin = if (file.absolutePath.startsWith(vaultRoot.absolutePath)) FileOrigin.APP_VAULT else FileOrigin.EXTERNAL_STORAGE,
             isSafe = false,
             isStarred = existing?.isStarred ?: false,
+            isPinned = existing?.isPinned ?: false,
             existingMediaUri = existing?.mediaContentUri ?: ""
         )
         cachedFileDao.upsert(entity)
@@ -737,7 +756,8 @@ class FileRepository(
                             sizeBytes = realSize,
                             lastModified = if (modSec > 0L) modSec * 1000L else System.currentTimeMillis(),
                             category = resolvedCategory,
-                            isStarred = existing?.isStarred ?: false
+                            isStarred = existing?.isStarred ?: false,
+                            isPinned = existing?.isPinned ?: false
                         )
                     }
                 }
@@ -752,8 +772,134 @@ class FileRepository(
         }
     }
 
+    /**
+     * Ultra-fast incremental delta sync querying ONLY MediaStore rows added or modified since
+     * [sinceEpochSec] (plus a small safety buffer), avoiding full rescans of thousands of files.
+     */
+    suspend fun syncIncrementalMediaChanges(sinceEpochSec: Long): Int = withContext(Dispatchers.IO) {
+        val safeSince = (sinceEpochSec - 8L).coerceAtLeast(0L)
+        if (safeSince <= 0L) return@withContext 0
+        val hasAllFiles = StoragePermissions.hasAllFilesAccess(context)
+        val primaryRootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val starredRows = cachedFileDao.getStarredKeys()
+        val starredIds = HashSet<String>(starredRows.size * 2 + 4).apply {
+            for (row in starredRows) {
+                add(row.id)
+                add(normalizeStoragePath(row.id, primaryRootPath))
+                if (row.mediaContentUri.isNotBlank()) add(row.mediaContentUri)
+            }
+        }
+        val pinnedRows = cachedFileDao.getPinnedKeys()
+        val pinnedIds = HashSet<String>(pinnedRows.size * 2 + 4).apply {
+            for (row in pinnedRows) {
+                add(row.id)
+                add(normalizeStoragePath(row.id, primaryRootPath))
+                if (row.mediaContentUri.isNotBlank()) add(row.mediaContentUri)
+            }
+        }
+
+        val deltaCollections = buildList {
+            add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to FileCategory.IMAGES)
+            add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI to FileCategory.VIDEOS)
+            add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to FileCategory.AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Downloads.EXTERNAL_CONTENT_URI to null)
+            }
+            add(MediaStore.Files.getContentUri("external") to null)
+        }
+
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        )
+        val upserts = ArrayList<CachedFileEntity>(32)
+        val seenIds = HashSet<String>(64)
+
+        for ((collectionUri, fixedCategory) in deltaCollections) {
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    projection,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+                    arrayOf(safeSince.toString()),
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                    val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val modIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+
+                    while (cursor.moveToNext()) {
+                        val rowId = cursor.getLong(idIdx)
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) ?: "" else ""
+                        if (dataPath.isNotBlank() && isIgnoredSystemPath(dataPath)) continue
+                        val normalized = if (dataPath.isNotBlank()) normalizeStoragePath(dataPath, primaryRootPath) else ""
+                        val mime = cursor.getString(mimeIdx) ?: FileUtils.inferMimeType(name)
+                        val rawSize = cursor.getLong(sizeIdx)
+                        val realSize = when {
+                            rawSize > 0L -> rawSize
+                            dataPath.isNotBlank() -> File(dataPath).length().coerceAtLeast(0L)
+                            else -> 0L
+                        }
+                        if (realSize <= 0L) continue
+                        if (dataPath.isNotBlank()) {
+                            val diskFile = File(dataPath)
+                            if (diskFile.isDirectory) continue
+                        }
+                        val contentUriStr = android.content.ContentUris.withAppendedId(collectionUri, rowId).toString()
+                        val canonicalId = normalized.ifBlank { dataPath.ifBlank { contentUriStr } }
+                        if (!seenIds.add(canonicalId)) continue
+                        val modSec = cursor.getLong(modIdx)
+                        val ext = FileUtils.getExtension(name)
+                        val parentName = if (normalized.isNotBlank()) normalized.substringBeforeLast('/', "").substringAfterLast('/', "") else ""
+                        val resolvedCategory = fixedCategory ?: FileUtils.classifyCategory(ext, mime, parentName)
+                        val starred = starredIds.contains(canonicalId) ||
+                            (dataPath.isNotBlank() && starredIds.contains(dataPath)) ||
+                            starredIds.contains(contentUriStr)
+                        val pinned = pinnedIds.contains(canonicalId) ||
+                            (dataPath.isNotBlank() && pinnedIds.contains(dataPath)) ||
+                            pinnedIds.contains(contentUriStr)
+
+                        upserts.add(
+                            buildMediaStoreEntity(
+                                id = canonicalId,
+                                name = name,
+                                dataPath = normalized.ifBlank { dataPath },
+                                contentUriStr = contentUriStr,
+                                mimeType = mime,
+                                sizeBytes = realSize,
+                                lastModified = if (modSec > 0L) modSec * 1000L else System.currentTimeMillis(),
+                                category = resolvedCategory,
+                                isStarred = starred,
+                                isPinned = pinned,
+                                hasAllFiles = hasAllFiles,
+                                primaryRootPath = primaryRootPath
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (upserts.isNotEmpty()) {
+            cachedFileDao.upsertAll(upserts)
+        }
+        upserts.size
+    }
+
     suspend fun toggleStarred(file: ManagedFile) = withContext(Dispatchers.IO) {
         cachedFileDao.setStarred(file.id, !file.isStarred)
+    }
+
+    suspend fun togglePinned(file: ManagedFile) = withContext(Dispatchers.IO) {
+        cachedFileDao.setPinned(file.id, !file.isPinned)
     }
 
     suspend fun moveToSafeFolder(file: ManagedFile): Result<ManagedFile> = withContext(Dispatchers.IO) {
@@ -781,6 +927,7 @@ class FileRepository(
                 originName = FileOrigin.SAFE_FOLDER.name,
                 isInDownloads = false,
                 isStarred = file.isStarred,
+                isPinned = file.isPinned,
                 isInSafeFolder = true,
                 sourceTag = "Safe Folder"
             )
@@ -816,6 +963,7 @@ class FileRepository(
                 origin = if (StoragePermissions.hasAllFilesAccess(context)) FileOrigin.EXTERNAL_STORAGE else FileOrigin.APP_VAULT,
                 isSafe = false,
                 isStarred = file.isStarred,
+                isPinned = file.isPinned,
                 existingMediaUri = ""
             )
             cachedFileDao.upsert(newEntity)
@@ -893,7 +1041,8 @@ class FileRepository(
                 sizeBytes = bytesCopied,
                 lastModified = System.currentTimeMillis(),
                 category = FileUtils.classifyCategory(file.extension, mime, relPath.substringAfterLast('/')),
-                isStarred = file.isStarred
+                isStarred = file.isStarred,
+                isPinned = file.isPinned
             )
         }.getOrNull()
     }
@@ -982,6 +1131,7 @@ class FileRepository(
                         origin = entityOrigin,
                         isSafe = false,
                         isStarred = file.isStarred,
+                        isPinned = file.isPinned,
                         existingMediaUri = "",
                         overrideSourceTag = preservedTag
                     )
@@ -1139,6 +1289,7 @@ class FileRepository(
                 origin = file.origin,
                 isSafe = file.isInSafeFolder,
                 isStarred = file.isStarred,
+                isPinned = file.isPinned,
                 existingMediaUri = ""
             )
             cachedFileDao.upsert(updated)
@@ -1216,6 +1367,8 @@ class FileRepository(
         notes: String
     ): ManagedFile = withContext(Dispatchers.IO) {
         val root = getPrimaryStorageRoot()
+        val now = System.currentTimeMillis()
+        runCatching { outputFile.setLastModified(now) }
         val entity = buildEntityFromFile(
             file = outputFile,
             root = if (outputFile.absolutePath.startsWith(root.absolutePath)) root else vaultRoot,
@@ -1223,9 +1376,13 @@ class FileRepository(
             isSafe = false,
             isStarred = false,
             existingMediaUri = "",
-            overrideSourceTag = "Converted · ${sourceExt.uppercase()}→${targetExt.uppercase()}"
+            overrideSourceTag = "Converted · ${sourceExt.uppercase()}→${targetExt.uppercase()}",
+            overrideLastModified = now
         )
         cachedFileDao.upsert(entity)
+        runCatching {
+            MediaScannerConnection.scanFile(context, arrayOf(outputFile.absolutePath), null, null)
+        }
         conversionHistoryDao.insertRecord(
             ConversionRecordEntity(
                 sourceName = sourceName,
@@ -1234,7 +1391,7 @@ class FileRepository(
                 outputName = outputFile.name,
                 outputUriString = entity.uriString,
                 outputSizeBytes = outputFile.length(),
-                timestamp = System.currentTimeMillis(),
+                timestamp = now,
                 notes = notes
             )
         )
@@ -1334,6 +1491,7 @@ class FileRepository(
         hasAllFiles: Boolean,
         primaryRootPath: String,
         starredIds: Set<String>,
+        pinnedIds: Set<String>,
         seenDiskPaths: MutableSet<String>,
         seenMediaUris: MutableSet<String>,
         onEntity: suspend (CachedFileEntity) -> Unit,
@@ -1450,6 +1608,9 @@ class FileRepository(
                     val starred = starredIds.contains(canonicalId) ||
                         (dataPath.isNotBlank() && starredIds.contains(dataPath)) ||
                         starredIds.contains(contentUriStr)
+                    val pinned = pinnedIds.contains(canonicalId) ||
+                        (dataPath.isNotBlank() && pinnedIds.contains(dataPath)) ||
+                        pinnedIds.contains(contentUriStr)
                     val lastModMs = if (modSec > 0L) modSec * 1000L else System.currentTimeMillis()
 
                     val entity = buildMediaStoreEntity(
@@ -1462,6 +1623,7 @@ class FileRepository(
                         lastModified = lastModMs,
                         category = resolvedCategory,
                         isStarred = starred,
+                        isPinned = pinned,
                         hasAllFiles = hasAllFiles,
                         primaryRootPath = primaryRootPath
                     )
@@ -1484,6 +1646,7 @@ class FileRepository(
         lastModified: Long,
         category: FileCategory,
         isStarred: Boolean,
+        isPinned: Boolean = false,
         hasAllFiles: Boolean = StoragePermissions.hasAllFilesAccess(context),
         primaryRootPath: String = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
     ): CachedFileEntity {
@@ -1521,6 +1684,7 @@ class FileRepository(
             originName = FileOrigin.MEDIA_STORE.name,
             isInDownloads = inDownloads,
             isStarred = isStarred,
+            isPinned = isPinned,
             isInSafeFolder = false,
             sourceTag = parent
         )
@@ -1532,6 +1696,7 @@ class FileRepository(
         root: File,
         primaryRootPath: String,
         starredIds: Set<String>,
+        pinnedIds: Set<String>,
         seenDiskPaths: MutableSet<String>,
         visitedDirs: MutableSet<String>,
         onEntity: suspend (CachedFileEntity) -> Unit,
@@ -1586,6 +1751,7 @@ class FileRepository(
                         root = root,
                         primaryRootPath = primaryRootPath,
                         starredIds = starredIds,
+                        pinnedIds = pinnedIds,
                         seenDiskPaths = seenDiskPaths,
                         visitedDirs = visitedDirs,
                         onEntity = onEntity,
@@ -1610,6 +1776,7 @@ class FileRepository(
                         parentName.equals("Downloads", ignoreCase = true)
                     val category = FileUtils.classifyCategory(ext, mime, parentName)
                     val starred = starredIds.contains(childAbs) || starredIds.contains(normalized)
+                    val pinned = pinnedIds.contains(childAbs) || pinnedIds.contains(normalized)
                     onEntity(
                         CachedFileEntity(
                             id = childAbs,
@@ -1626,6 +1793,7 @@ class FileRepository(
                             originName = FileOrigin.EXTERNAL_STORAGE.name,
                             isInDownloads = inDownloads,
                             isStarred = starred,
+                            isPinned = pinned,
                             isInSafeFolder = false,
                             sourceTag = parentName
                         )
@@ -1655,6 +1823,7 @@ class FileRepository(
                     root = root,
                     primaryRootPath = primaryRootPath,
                     starredIds = starredIds,
+                    pinnedIds = pinnedIds,
                     seenDiskPaths = seenDiskPaths,
                     visitedDirs = visitedDirs,
                     onEntity = onEntity,
@@ -1671,6 +1840,7 @@ class FileRepository(
                         origin = FileOrigin.EXTERNAL_STORAGE,
                         isSafe = false,
                         isStarred = starredIds.contains(childAbs) || starredIds.contains(normalized),
+                        isPinned = pinnedIds.contains(childAbs) || pinnedIds.contains(normalized),
                         existingMediaUri = ""
                     )
                 }.getOrNull()
@@ -1688,6 +1858,7 @@ class FileRepository(
         isSafe: Boolean,
         primaryRootPath: String,
         starredIds: Set<String>,
+        pinnedIds: Set<String>,
         seenDiskPaths: MutableSet<String>,
         visitedDirs: MutableSet<String>,
         onEntity: suspend (CachedFileEntity) -> Unit,
@@ -1710,6 +1881,7 @@ class FileRepository(
                     isSafe = isSafe,
                     primaryRootPath = primaryRootPath,
                     starredIds = starredIds,
+                    pinnedIds = pinnedIds,
                     seenDiskPaths = seenDiskPaths,
                     visitedDirs = visitedDirs,
                     onEntity = onEntity,
@@ -1730,6 +1902,7 @@ class FileRepository(
                         origin = origin,
                         isSafe = isSafe,
                         isStarred = starredIds.contains(child.absolutePath) || starredIds.contains(normalized),
+                        isPinned = pinnedIds.contains(child.absolutePath) || pinnedIds.contains(normalized),
                         existingMediaUri = ""
                     )
                 }.getOrNull()
@@ -1762,7 +1935,9 @@ class FileRepository(
         isSafe: Boolean,
         isStarred: Boolean,
         existingMediaUri: String,
-        overrideSourceTag: String? = null
+        isPinned: Boolean = false,
+        overrideSourceTag: String? = null,
+        overrideLastModified: Long? = null
     ): CachedFileEntity {
         val ext = FileUtils.getExtension(file.name)
         val mime = FileUtils.inferMimeType(file.name)
@@ -1778,6 +1953,8 @@ class FileRepository(
                 parentName.equals("Downloads", ignoreCase = true)
             )
         val category = FileUtils.classifyCategory(ext, mime, parentName)
+        val diskMod = file.lastModified()
+        val finalMod = overrideLastModified?.let { maxOf(diskMod, it) } ?: diskMod
 
         return CachedFileEntity(
             id = file.absolutePath,
@@ -1785,7 +1962,7 @@ class FileRepository(
             extension = ext,
             mimeType = mime,
             sizeBytes = file.length(),
-            lastModified = file.lastModified(),
+            lastModified = finalMod,
             uriString = Uri.fromFile(file).toString(),
             mediaContentUri = existingMediaUri,
             parentFolder = parentName,
@@ -1794,6 +1971,7 @@ class FileRepository(
             originName = origin.name,
             isInDownloads = inDownloads,
             isStarred = isStarred,
+            isPinned = isPinned,
             isInSafeFolder = isSafe,
             sourceTag = overrideSourceTag ?: parentName
         )
@@ -1814,6 +1992,7 @@ class FileRepository(
         origin = runCatching { FileOrigin.valueOf(originName) }.getOrDefault(FileOrigin.EXTERNAL_STORAGE),
         isInDownloads = isInDownloads,
         isStarred = isStarred,
+        isPinned = isPinned,
         isInSafeFolder = isInSafeFolder,
         sourceTag = sourceTag
     )

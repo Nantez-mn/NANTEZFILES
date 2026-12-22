@@ -14,7 +14,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "cached_files")
+@Entity(
+    tableName = "cached_files",
+    indices = [
+        Index(value = ["categoryName"]),
+        Index(value = ["lastModified"]),
+        Index(value = ["isPinned"])
+    ]
+)
 data class CachedFileEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -30,6 +37,7 @@ data class CachedFileEntity(
     val originName: String,
     val isInDownloads: Boolean = false,
     val isStarred: Boolean,
+    val isPinned: Boolean = false,
     val isInSafeFolder: Boolean,
     val sourceTag: String
 )
@@ -63,6 +71,12 @@ interface CachedFileDao {
     @Query("SELECT id, mediaContentUri FROM cached_files WHERE isStarred = 1")
     suspend fun getStarredKeys(): List<StarredKeyRow>
 
+    @Query("SELECT id, mediaContentUri FROM cached_files WHERE isPinned = 1")
+    suspend fun getPinnedKeys(): List<StarredKeyRow>
+
+    @Query("SELECT id FROM cached_files WHERE isInSafeFolder = 0")
+    suspend fun getNonSafeIds(): List<String>
+
     @Query("SELECT * FROM cached_files WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): CachedFileEntity?
 
@@ -95,6 +109,9 @@ interface CachedFileDao {
 
     @Query("UPDATE cached_files SET isStarred = :starred WHERE id = :id")
     suspend fun setStarred(id: String, starred: Boolean)
+
+    @Query("UPDATE cached_files SET isPinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean)
 }
 
 @Dao
@@ -212,7 +229,7 @@ interface PlaylistDao {
         AudioPlaylistEntity::class,
         AudioPlaylistTrackEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class VioletFilesDatabase : RoomDatabase() {
@@ -269,6 +286,15 @@ abstract class VioletFilesDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_audio_playlist_tracks_playlistId` ON `audio_playlist_tracks` (`playlistId`)"
                 )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cached_files` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_files_categoryName` ON `cached_files` (`categoryName`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_files_lastModified` ON `cached_files` (`lastModified`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cached_files_isPinned` ON `cached_files` (`isPinned`)")
             }
         }
     }
