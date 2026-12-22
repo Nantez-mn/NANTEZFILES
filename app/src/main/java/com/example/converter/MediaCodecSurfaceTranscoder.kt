@@ -31,6 +31,22 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Maps [MediaExtractor.getSampleFlags] bitmask values to valid [MediaCodec.BufferInfo.flags] values.
+ * Note that `SAMPLE_FLAG_PARTIAL_FRAME` (4) and `SAMPLE_FLAG_ENCRYPTED` (2) do not match the
+ * `BUFFER_FLAG_PARTIAL_FRAME` (8) and `BUFFER_FLAG_CODEC_CONFIG` (2) constants.
+ */
+internal fun extractorSampleFlagsToBufferFlags(sampleFlags: Int): Int {
+    var flags = 0
+    if (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+        flags = flags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+    }
+    if (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) {
+        flags = flags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+    }
+    return flags
+}
+
+/**
  * Pure Kotlin helpers for crisp, non-upscaling H.264 target sizing and bitrate selection.
  */
 object VideoTranscodeMath {
@@ -317,7 +333,7 @@ object MediaCodecSurfaceTranscoder {
                         offset = 0
                         size = sz
                         presentationTimeUs = outPtsUs
-                        flags = audioExtractor.sampleFlags
+                        flags = extractorSampleFlagsToBufferFlags(audioExtractor.sampleFlags)
                     }
                     audioBuf.position(0)
                     audioBuf.limit(sz)
@@ -511,7 +527,7 @@ object MediaCodecSurfaceTranscoder {
                 if (sz < 0) break
                 val pts = vEx.sampleTime.coerceAtLeast(0L)
                 if (pts > maxVPts) maxVPts = pts
-                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = vEx.sampleFlags
+                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = extractorSampleFlagsToBufferFlags(vEx.sampleFlags)
                 muxer.writeSampleData(outV, buf, info)
                 vEx.advance()
             }
@@ -523,7 +539,7 @@ object MediaCodecSurfaceTranscoder {
                 if (sz < 0) break
                 val pts = aEx.sampleTime.coerceAtLeast(0L)
                 if (capUs > 0L && pts > capUs + 50_000L) break
-                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = aEx.sampleFlags
+                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = extractorSampleFlagsToBufferFlags(aEx.sampleFlags)
                 muxer.writeSampleData(outA, buf, info)
                 aEx.advance()
             }

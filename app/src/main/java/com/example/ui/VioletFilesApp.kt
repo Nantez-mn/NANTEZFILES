@@ -11,9 +11,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -115,6 +121,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.model.FileCategory
 import com.example.model.ManagedFile
+import com.example.ui.screens.AppInspectorScreen
 import com.example.ui.screens.BrowserScope
 import com.example.ui.screens.ConverterHubScreen
 import com.example.ui.screens.DocumentEditorScreen
@@ -142,6 +149,7 @@ private const val ROUTE_TRASH = "trash"
 private const val ROUTE_PREVIEW = "preview"
 private const val ROUTE_DOC_VIEWER = "doc_viewer"
 private const val ROUTE_EDITOR = "editor"
+private const val ROUTE_APP_INSPECTOR = "app_inspector"
 
 @Composable
 fun VioletFilesApp(
@@ -484,6 +492,18 @@ fun VioletFilesApp(
                             modifier = Modifier.padding(horizontal = 12.dp)
                         )
                         NavigationDrawerItem(
+                            label = { Text("Apps, APKs & System") },
+                            icon = { Icon(Icons.Rounded.Security, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = currentRoute == ROUTE_APP_INSPECTOR,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_APP_INSPECTOR)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_app_inspector")
+                        )
+                        NavigationDrawerItem(
                             label = { Text("Starred") },
                             icon = { Icon(Icons.Rounded.Star, null) },
                             selected = false,
@@ -723,7 +743,33 @@ fun VioletFilesApp(
                 NavHost(
                     navController = navController,
                     startDestination = ROUTE_HOME,
-                    modifier = Modifier.padding(bottom = 0.dp)
+                    modifier = Modifier.padding(bottom = 0.dp),
+                    enterTransition = {
+                        fadeIn(animationSpec = tween(110, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessHigh
+                                ),
+                                initialOffsetX = { it / 14 }
+                            )
+                    },
+                    exitTransition = {
+                        fadeOut(animationSpec = tween(90, easing = FastOutSlowInEasing))
+                    },
+                    popEnterTransition = {
+                        fadeIn(animationSpec = tween(100, easing = FastOutSlowInEasing))
+                    },
+                    popExitTransition = {
+                        fadeOut(animationSpec = tween(90, easing = FastOutSlowInEasing)) +
+                            slideOutHorizontally(
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessHigh
+                                ),
+                                targetOffsetX = { it / 14 }
+                            )
+                    }
                 ) {
                     composable(ROUTE_HOME) {
                         LaunchedEffect(Unit) {
@@ -779,7 +825,8 @@ fun VioletFilesApp(
                             onBatchCopyTo = { files -> pendingTransferDialog = files to true },
                             onBatchMoveTo = { files -> pendingTransferDialog = files to false },
                             onEditImage = { file -> imageEditTarget = file },
-                            onTogglePin = viewModel::togglePin
+                            onTogglePin = viewModel::togglePin,
+                            onOpenAppInspector = { navController.navigate(ROUTE_APP_INSPECTOR) }
                         )
                     }
 
@@ -951,6 +998,52 @@ fun VioletFilesApp(
                             listDirectories = viewModel::listInternalDirectoriesAsync,
                             onCreateFolder = viewModel::createSubfolder,
                             onOpenUnzippedFolder = ::openUnzippedFolder
+                        )
+                    }
+
+                    composable(ROUTE_APP_INSPECTOR) {
+                        AppInspectorScreen(
+                            indexedFiles = uiState.files,
+                            hasMiniAudioBar = audioState.currentFile != null,
+                            onBack = { navController.popBackStack() },
+                            onOpenApkExternally = { path, name ->
+                                val f = java.io.File(path)
+                                val fake = ManagedFile(
+                                    id = path,
+                                    name = name,
+                                    extension = FileUtils.getExtension(name).ifBlank { "apk" },
+                                    mimeType = "application/vnd.android.package-archive",
+                                    sizeBytes = runCatching { f.length() }.getOrDefault(0L),
+                                    lastModified = runCatching { f.lastModified() }.getOrDefault(0L),
+                                    uriString = "file://$path",
+                                    mediaContentUri = "",
+                                    parentFolder = f.parentFile?.name ?: "System",
+                                    relativePath = path,
+                                    category = FileCategory.DOWNLOADS,
+                                    origin = com.example.model.FileOrigin.EXTERNAL_STORAGE,
+                                    sourceTag = "APK"
+                                )
+                                openExternal(fake)
+                            },
+                            onShareApkFile = { path, name ->
+                                val f = java.io.File(path)
+                                val fake = ManagedFile(
+                                    id = path,
+                                    name = name,
+                                    extension = FileUtils.getExtension(name).ifBlank { "apk" },
+                                    mimeType = "application/vnd.android.package-archive",
+                                    sizeBytes = runCatching { f.length() }.getOrDefault(0L),
+                                    lastModified = runCatching { f.lastModified() }.getOrDefault(0L),
+                                    uriString = "file://$path",
+                                    mediaContentUri = "",
+                                    parentFolder = f.parentFile?.name ?: "System",
+                                    relativePath = path,
+                                    category = FileCategory.DOWNLOADS,
+                                    origin = com.example.model.FileOrigin.EXTERNAL_STORAGE,
+                                    sourceTag = "APK"
+                                )
+                                shareFile(fake)
+                            }
                         )
                     }
 

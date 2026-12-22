@@ -147,7 +147,8 @@ fun FilesHomeScreen(
     onBatchCopyTo: (List<ManagedFile>) -> Unit = {},
     onBatchMoveTo: (List<ManagedFile>) -> Unit = {},
     onEditImage: (ManagedFile) -> Unit = {},
-    onTogglePin: (ManagedFile) -> Unit = {}
+    onTogglePin: (ManagedFile) -> Unit = {},
+    onOpenAppInspector: () -> Unit = {}
 ) {
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
@@ -610,6 +611,15 @@ fun FilesHomeScreen(
                                     modifier = Modifier.weight(1f).testTag("storage_converted")
                                 )
                             }
+                            DashboardTileCard(
+                                icon = Icons.Rounded.Security,
+                                title = "Apps, APKs & System",
+                                subtitle = "Installed, hidden apps, APK scanner & root/ext explorer",
+                                onClick = onOpenAppInspector,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("storage_apps_inspector")
+                            )
 
                             Row(
                                 modifier = Modifier

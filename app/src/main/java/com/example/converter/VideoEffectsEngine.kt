@@ -386,7 +386,7 @@ class VideoEffectsEngine(
                             info.offset = 0
                             info.size = sz
                             info.presentationTimeUs = globalOffsetUs + pts
-                            info.flags = ex.sampleFlags
+                            info.flags = extractorSampleFlagsToBufferFlags(ex.sampleFlags)
                             when (track) {
                                 srcV -> muxer.writeSampleData(outVideoTrack, buf, info)
                                 srcA -> if (outAudioTrack >= 0) muxer.writeSampleData(outAudioTrack, buf, info)
@@ -482,7 +482,7 @@ class VideoEffectsEngine(
                         info.offset = 0
                         info.size = sz
                         info.presentationTimeUs = pts
-                        info.flags = vEx.sampleFlags
+                        info.flags = extractorSampleFlagsToBufferFlags(vEx.sampleFlags)
                         muxer.writeSampleData(outV, buf, info)
                         vEx.advance()
                     }
@@ -513,7 +513,7 @@ class VideoEffectsEngine(
                         info.offset = 0
                         info.size = sz
                         info.presentationTimeUs = outPts
-                        info.flags = aEx.sampleFlags
+                        info.flags = extractorSampleFlagsToBufferFlags(aEx.sampleFlags)
                         muxer.writeSampleData(directAudioAdd, buf, info)
                         aEx.advance()
                     }
@@ -558,7 +558,7 @@ class VideoEffectsEngine(
                                 if (sz < 0) break
                                 val pts = vEx.sampleTime.coerceAtLeast(0L)
                                 if (pts > maxVPts) maxVPts = pts
-                                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = vEx.sampleFlags
+                                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = extractorSampleFlagsToBufferFlags(vEx.sampleFlags)
                                 muxer.writeSampleData(outV2, buf, info)
                                 vEx.advance()
                             }
@@ -569,7 +569,7 @@ class VideoEffectsEngine(
                                 if (sz < 0) break
                                 val pts = a2.sampleTime.coerceAtLeast(0L)
                                 if (capUs > 0L && pts > capUs) break
-                                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = a2.sampleFlags
+                                info.offset = 0; info.size = sz; info.presentationTimeUs = pts; info.flags = extractorSampleFlagsToBufferFlags(a2.sampleFlags)
                                 muxer.writeSampleData(outA2, buf, info)
                                 a2.advance()
                             }
@@ -766,7 +766,7 @@ class VideoEffectsEngine(
                 info.offset = 0
                 info.size = sz
                 info.presentationTimeUs = (pts - basePts).coerceAtLeast(0L)
-                info.flags = ex.sampleFlags
+                info.flags = extractorSampleFlagsToBufferFlags(ex.sampleFlags)
                 muxer.writeSampleData(dst, buf, info)
                 ex.advance()
             }

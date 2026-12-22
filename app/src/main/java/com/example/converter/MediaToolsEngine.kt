@@ -545,7 +545,7 @@ class MediaToolsEngine(
                             info.offset = 0
                             info.size = size
                             info.presentationTimeUs = globalOffsetUs + pts
-                            info.flags = ex.sampleFlags
+                            info.flags = extractorSampleFlagsToBufferFlags(ex.sampleFlags)
                             when (track) {
                                 srcVideoIdx -> if (outVideoTrack >= 0) muxer.writeSampleData(outVideoTrack, buf, info)
                                 srcAudioIdx -> if (outAudioTrack >= 0) muxer.writeSampleData(outAudioTrack, buf, info)
@@ -1052,7 +1052,7 @@ class MediaToolsEngine(
                 info.offset = 0
                 info.size = sampleSize
                 info.presentationTimeUs = (relPts / speed).toLong()
-                info.flags = extractor.sampleFlags
+                info.flags = extractorSampleFlagsToBufferFlags(extractor.sampleFlags)
                 muxer.writeSampleData(dstTrack, buf, info)
                 extractor.advance()
             }
@@ -1530,7 +1530,7 @@ class MediaToolsEngine(
                         info.offset = 0
                         info.size = size
                         info.presentationTimeUs = (relPts / speed).toLong()
-                        info.flags = extractor.sampleFlags
+                        info.flags = extractorSampleFlagsToBufferFlags(extractor.sampleFlags)
                         muxer.writeSampleData(dstIdx, buf, info)
                     }
                 } else {
@@ -1543,7 +1543,7 @@ class MediaToolsEngine(
                             info.offset = 0
                             info.size = size
                             info.presentationTimeUs = (relPts / speed).toLong()
-                            info.flags = extractor.sampleFlags
+                            info.flags = extractorSampleFlagsToBufferFlags(extractor.sampleFlags)
                             muxer.writeSampleData(dstIdx, buf, info)
                         }
                     }

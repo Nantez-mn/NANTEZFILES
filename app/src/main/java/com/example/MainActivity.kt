@@ -41,6 +41,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        requestHighRefreshRate()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) requestHighRefreshRate()
+    }
+
     private fun requestHighRefreshRate() {
         runCatching {
             val activeDisplay = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -54,10 +64,16 @@ class MainActivity : ComponentActivity() {
                 .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
                 .maxByOrNull { it.refreshRate }
                 ?: activeDisplay.supportedModes.maxByOrNull { it.refreshRate }
-            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
-                window.attributes = window.attributes.apply {
+            val targetHz = (bestMode?.refreshRate ?: currentMode.refreshRate).coerceAtLeast(120f)
+            window.attributes = window.attributes.apply {
+                if (bestMode != null && bestMode.modeId != currentMode.modeId) {
                     preferredDisplayModeId = bestMode.modeId
                 }
+                preferredRefreshRate = targetHz.coerceAtMost(240f)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.frameRateBoostOnTouchEnabled = true
+                window.decorView.requestedFrameRate = android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
             }
         }
     }

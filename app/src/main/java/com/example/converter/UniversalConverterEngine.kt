@@ -604,7 +604,7 @@ class UniversalConverterEngine(
             info.offset = 0
             info.size = sampleSize
             info.presentationTimeUs = extractor.sampleTime
-            info.flags = extractor.sampleFlags
+            info.flags = extractorSampleFlagsToBufferFlags(extractor.sampleFlags)
             muxer.writeSampleData(muxerTrack, buffer, info)
             extractor.advance()
         }

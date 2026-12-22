@@ -291,13 +291,15 @@ class AudioPlaybackService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setColor(0xFF4F2EB8.toInt())
-            .setColorized(true)
             .addAction(starAction)
             .addAction(prevAction)
             .addAction(playPauseAction)
             .addAction(nextAction)
             .addAction(closeAction)
             .setStyle(mediaStyle)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setColorized(true)
+        }
 
         return builder.build()
     }
