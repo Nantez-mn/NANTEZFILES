@@ -52,7 +52,9 @@ sealed interface EditableWordBlock {
         val strikethrough: Boolean = false,
         val highlightHex: String? = null,
         val textColorHex: String? = null,
-        val alignment: String = "LEFT"
+        val alignment: String = "LEFT",
+        val lineSpacing: Float = 1.25f,
+        val indentLevel: Int = 0
     ) : EditableWordBlock
 
     data class Paragraph(
@@ -67,50 +69,84 @@ sealed interface EditableWordBlock {
         val strikethrough: Boolean = false,
         val highlightHex: String? = null,
         val textColorHex: String? = null,
-        val alignment: String = "LEFT"
+        val alignment: String = "LEFT",
+        val bulletStyle: String = "•",
+        val lineSpacing: Float = 1.42f,
+        val indentLevel: Int = 0
     ) : EditableWordBlock
 
     data class Table(
         override val uid: Long,
         val rows: List<List<String>>
     ) : EditableWordBlock
+
+    data class ImageBlock(
+        override val uid: Long,
+        val imagePath: String,
+        val widthPx: Int = 800,
+        val heightPx: Int = 600,
+        val caption: String = ""
+    ) : EditableWordBlock
 }
 
 object DocumentEditorEngine {
 
     fun toDocxBlocks(editable: List<EditableWordBlock>): List<DocxBlock> {
-        return editable.map { b ->
+        val out = ArrayList<DocxBlock>(editable.size)
+        for (b in editable) {
             when (b) {
-                is EditableWordBlock.Heading -> DocxBlock.Heading(
-                    level = b.level,
-                    text = b.text,
-                    fontFamily = b.fontFamily,
-                    fontSizeSp = b.fontSizeSp,
-                    alignment = b.alignment,
-                    highlightHex = b.highlightHex,
-                    textColorHex = b.textColorHex
+                is EditableWordBlock.Heading -> out.add(
+                    DocxBlock.Heading(
+                        level = b.level,
+                        text = if (b.indentLevel > 0) "    ".repeat(b.indentLevel) + b.text else b.text,
+                        fontFamily = b.fontFamily,
+                        fontSizeSp = b.fontSizeSp,
+                        alignment = b.alignment,
+                        highlightHex = b.highlightHex,
+                        textColorHex = b.textColorHex
+                    )
                 )
-                is EditableWordBlock.Paragraph -> DocxBlock.Paragraph(
-                    runs = listOf(
-                        DocxRun(
-                            text = b.text,
-                            bold = b.bold,
-                            italic = b.italic,
-                            underline = b.underline,
-                            isCode = b.fontFamily.equals("Courier New", ignoreCase = true),
-                            fontFamily = b.fontFamily,
-                            fontSizeSp = b.fontSizeSp,
-                            strikethrough = b.strikethrough,
-                            highlightHex = b.highlightHex,
-                            textColorHex = b.textColorHex
+                is EditableWordBlock.Paragraph -> {
+                    val indent = if (b.indentLevel > 0) "    ".repeat(b.indentLevel) else ""
+                    val isStandardBullet = b.isBullet && b.bulletStyle == "•"
+                    val prefix = when {
+                        b.isBullet && !isStandardBullet -> "$indent${b.bulletStyle} "
+                        else -> indent
+                    }
+                    out.add(
+                        DocxBlock.Paragraph(
+                            runs = listOf(
+                                DocxRun(
+                                    text = prefix + b.text,
+                                    bold = b.bold,
+                                    italic = b.italic,
+                                    underline = b.underline,
+                                    isCode = b.fontFamily.equals("Courier New", ignoreCase = true),
+                                    fontFamily = b.fontFamily,
+                                    fontSizeSp = b.fontSizeSp,
+                                    strikethrough = b.strikethrough,
+                                    highlightHex = b.highlightHex,
+                                    textColorHex = b.textColorHex
+                                )
+                            ),
+                            isBullet = isStandardBullet,
+                            alignment = b.alignment
                         )
-                    ),
-                    isBullet = b.isBullet,
-                    alignment = b.alignment
-                )
-                is EditableWordBlock.Table -> DocxBlock.Table(b.rows)
+                    )
+                }
+                is EditableWordBlock.Table -> out.add(DocxBlock.Table(b.rows))
+                is EditableWordBlock.ImageBlock -> {
+                    val imgFile = File(b.imagePath)
+                    if (imgFile.exists() && imgFile.length() > 0L) {
+                        val bytes = runCatching { imgFile.readBytes() }.getOrNull()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            out.add(DocxBlock.EmbeddedImage(bytes, b.widthPx, b.heightPx))
+                        }
+                    }
+                }
             }
         }
+        return out
     }
 
     fun fromDocxBlocks(blocks: List<DocxBlock>): List<EditableWordBlock> {

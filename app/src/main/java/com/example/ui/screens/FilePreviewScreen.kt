@@ -311,26 +311,32 @@ fun FilePreviewScreen(
                     }
                     ext == "docx" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "DOCX")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.DocxBlocks(OoxmlBuilders.readDocx(local))
                     }
                     ext == "odt" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "ODT")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.DocxBlocks(readOdtBlocks(local))
                     }
                     ext == "pptx" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "PPTX")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.PptxSlides(OoxmlBuilders.readPptx(local))
                     }
                     ext == "odp" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "ODP")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.PptxSlides(readOdpSlides(local))
                     }
                     ext == "xlsx" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "XLSX")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.SpreadsheetGrid(OoxmlBuilders.readXlsx(local))
                     }
                     ext == "ods" -> {
                         val local = fileRepository.resolveLocalTempCopy(file)
+                        validateOfficeZipOrExplain(local, "ODS")?.let { return@runCatching PreviewContent.InfoOnly(it) }
                         PreviewContent.SpreadsheetGrid(readOdsRows(local))
                     }
                     ext == "csv" || ext == "tsv" -> {
@@ -390,16 +396,7 @@ fun FilePreviewScreen(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
                         }
                     },
-                    title = {
-                        Column {
-                            Text(file.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${FileUtils.formatFileSize(file.sizeBytes)} · ${FileUtils.formatDate(file.lastModified)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
+                    title = {},
                     actions = {
                         IconButton(
                             onClick = {
@@ -1842,6 +1839,37 @@ private fun readOdtBlocks(file: File): List<DocxBlock> {
     }
     return blocks.ifEmpty {
         listOf(DocxBlock.Paragraph(listOf(com.example.converter.DocxRun("No readable document text found."))))
+    }
+}
+
+private fun validateOfficeZipOrExplain(file: File, label: String): String? {
+    if (!file.exists() || file.length() < 4L) {
+        return "This $label file is empty or incomplete (${FileUtils.formatFileSize(file.length())}). Try re-downloading it or opening in an external Office app."
+    }
+    val header = ByteArray(8)
+    val read = runCatching {
+        file.inputStream().use { it.read(header) }
+    }.getOrDefault(0)
+    if (read < 4) {
+        return "Could not read header of this $label file."
+    }
+    val isZip = header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+        ((header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) ||
+            (header[2] == 0x05.toByte() && header[3] == 0x06.toByte()))
+    val isOle2 = read >= 8 &&
+        header[0] == 0xD0.toByte() && header[1] == 0xCF.toByte() &&
+        header[2] == 0x11.toByte() && header[3] == 0xE0.toByte()
+    if (isOle2) {
+        return "This file uses the older binary Office 97–2003 (OLE2) format or is password-protected, even though its name ends in .$label. Tap the 3-dots menu to open it in an external Office viewer."
+    }
+    if (!isZip) {
+        return "This .$label file isn't a valid Office archive (missing ZIP signature). It may be incomplete from a download/messaging app or encrypted — try opening it externally or re-downloading."
+    }
+    return runCatching {
+        ZipFile(file).use { }
+        null
+    }.getOrElse {
+        "This $label archive appears truncated or damaged (${it.message ?: "incomplete download"}). Try re-downloading it or open externally from the 3-dots menu."
     }
 }
 

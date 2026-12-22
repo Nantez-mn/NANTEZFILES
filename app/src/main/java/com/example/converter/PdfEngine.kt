@@ -98,11 +98,30 @@ object PdfEngine {
         for (s in streams) {
             if (!s.contains("BT") && !s.contains("Tj") && !s.contains("TJ")) continue
             val text = parseContentStreamText(s, unicodeMap).trim()
-            if (text.isNotBlank()) {
+            if (text.isNotBlank() && !isProbablyGarbledText(text)) {
                 extractedPages.add(text)
             }
         }
         return extractedPages
+    }
+
+    /**
+     * Detects shifted/corrupt glyph-decoded PDF text (e.g. missing ToUnicode CMap producing Caesar-shifted symbols).
+     */
+    private fun isProbablyGarbledText(text: String): Boolean {
+        val sample = text.trim()
+        if (sample.length < 24) return false
+        var alphaSpaceCount = 0
+        var weirdSymbolCount = 0
+        for (ch in sample) {
+            when {
+                ch.isLetter() || ch == ' ' || ch == '\n' || ch == '\t' -> alphaSpaceCount++
+                ch in setOf('*', '^', '\\', '`', '~', '|', '<', '>', ';', '[', ']', '{', '}', '&', '%') -> weirdSymbolCount++
+            }
+        }
+        val weirdRatio = weirdSymbolCount.toFloat() / sample.length.toFloat()
+        val alphaRatio = alphaSpaceCount.toFloat() / sample.length.toFloat()
+        return weirdRatio > 0.085f || alphaRatio < 0.55f
     }
 
     /**
@@ -553,12 +572,56 @@ object PdfEngine {
     }
 
     private fun parseToUnicodeMap(cmap: String, out: MutableMap<String, String>) {
-        val bfCharRegex = Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>")
-        bfCharRegex.findAll(cmap).forEach { match ->
-            val src = match.groupValues[1].uppercase()
-            val dstHex = match.groupValues[2]
-            val decoded = decodeUtf16BeHex(dstHex)
-            if (decoded.isNotEmpty()) out[src] = decoded
+        // 1. Parse beginbfchar ... endbfchar blocks strictly (exact <src> <dst> pairs)
+        val bfCharSectionRegex = Regex("beginbfchar(.*?)endbfchar", RegexOption.DOT_MATCHES_ALL)
+        val bfCharPairRegex = Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>")
+        bfCharSectionRegex.findAll(cmap).forEach { section ->
+            bfCharPairRegex.findAll(section.groupValues[1]).forEach { match ->
+                val src = match.groupValues[1].uppercase()
+                val dstHex = match.groupValues[2]
+                val decoded = decodeUtf16BeHex(dstHex)
+                if (decoded.isNotEmpty()) out[src] = decoded
+            }
+        }
+
+        // 2. Parse beginbfrange ... endbfrange blocks properly (<start> <end> <dstStart> or array form)
+        val bfRangeSectionRegex = Regex("beginbfrange(.*?)endbfrange", RegexOption.DOT_MATCHES_ALL)
+        val bfRangeTripleRegex = Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>")
+        val bfRangeArrayRegex = Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL)
+        bfRangeSectionRegex.findAll(cmap).forEach { section ->
+            val body = section.groupValues[1]
+            bfRangeArrayRegex.findAll(body).forEach { match ->
+                val startHex = match.groupValues[1].uppercase()
+                val endHex = match.groupValues[2].uppercase()
+                val width = startHex.length
+                val startCode = startHex.toIntOrNull(16) ?: return@forEach
+                val endCode = endHex.toIntOrNull(16) ?: return@forEach
+                val targets = Regex("<([0-9A-Fa-f]+)>").findAll(match.groupValues[3]).map { it.groupValues[1] }.toList()
+                val count = minOf(endCode - startCode + 1, targets.size, 1024)
+                for (offset in 0 until count) {
+                    val srcKey = (startCode + offset).toString(16).uppercase().padStart(width, '0')
+                    val decoded = decodeUtf16BeHex(targets[offset])
+                    if (decoded.isNotEmpty()) out[srcKey] = decoded
+                }
+            }
+            val bodyWithoutArrays = bfRangeArrayRegex.replace(body, "")
+            bfRangeTripleRegex.findAll(bodyWithoutArrays).forEach { match ->
+                val startHex = match.groupValues[1].uppercase()
+                val endHex = match.groupValues[2].uppercase()
+                val dstHex = match.groupValues[3].uppercase()
+                val width = startHex.length
+                val startCode = startHex.toIntOrNull(16) ?: return@forEach
+                val endCode = endHex.toIntOrNull(16) ?: return@forEach
+                val dstStart = dstHex.toIntOrNull(16) ?: return@forEach
+                val count = (endCode - startCode + 1).coerceIn(0, 1024)
+                for (offset in 0 until count) {
+                    val srcKey = (startCode + offset).toString(16).uppercase().padStart(width, '0')
+                    val dstCode = dstStart + offset
+                    if (dstCode in 0x20..0xFFFF) {
+                        out[srcKey] = dstCode.toChar().toString()
+                    }
+                }
+            }
         }
     }
 

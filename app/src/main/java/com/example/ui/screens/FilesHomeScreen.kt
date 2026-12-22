@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -148,7 +149,8 @@ fun FilesHomeScreen(
     onBatchMoveTo: (List<ManagedFile>) -> Unit = {},
     onEditImage: (ManagedFile) -> Unit = {},
     onTogglePin: (ManagedFile) -> Unit = {},
-    onOpenAppInspector: () -> Unit = {}
+    onOpenAppInspector: () -> Unit = {},
+    onOpenFileShare: () -> Unit = {}
 ) {
     var pendingDeleteList by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingRename by remember { mutableStateOf<ManagedFile?>(null) }
@@ -171,7 +173,7 @@ fun FilesHomeScreen(
         floatingActionButtonPosition = FabPosition.Center,
         floatingActionButton = {
             FloatingActionButton(
-                onClick = onOpenConverterHub,
+                onClick = onOpenFileShare,
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -180,11 +182,11 @@ fun FilesHomeScreen(
                     .navigationBarsPadding()
                     .padding(bottom = if (hasMiniAudioBar) 80.dp else 0.dp)
                     .size(62.dp)
-                    .testTag("converter_center_fab")
+                    .testTag("file_share_center_fab")
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SwapHoriz,
-                    contentDescription = "Open File Converter Hub",
+                    imageVector = Icons.Rounded.WifiTethering,
+                    contentDescription = "Fast File Share (Send / Receive)",
                     modifier = Modifier.size(30.dp)
                 )
             }
@@ -357,7 +359,7 @@ fun FilesHomeScreen(
                         }
                     }
                 } else {
-                    // Quick Action Chips (no Import / Link Folder)
+                    // Quick Action Chip (only New Doc kept on top)
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -375,29 +377,6 @@ fun FilesHomeScreen(
                                     leadingIconContentColor = MaterialTheme.colorScheme.primary
                                 ),
                                 modifier = Modifier.testTag("home_new_doc_chip")
-                            )
-                            AssistChip(
-                                onClick = onOpenConverterHub,
-                                label = { Text("PDF ↔ DOCX") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(16.dp))
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                    labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    leadingIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-                            AssistChip(
-                                onClick = onOpenInternalStorage,
-                                label = { Text("Folders") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Folder, null, modifier = Modifier.size(16.dp))
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    leadingIconContentColor = MaterialTheme.colorScheme.primary
-                                )
                             )
                         }
                     }
@@ -620,20 +599,6 @@ fun FilesHomeScreen(
                                     .fillMaxWidth()
                                     .testTag("storage_apps_inspector")
                             )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Live FileObserver & MediaStore sync · 48h Trash recovery",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
                     }
                 }

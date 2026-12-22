@@ -729,14 +729,16 @@ fun FileBrowserScreen(
                     prevSortKey = currentSortOption.name
                     savedAllScrollIndex = 0
                     savedAllScrollOffset = 0
-                    listState.scrollToItem(0)
+                    listState.scrollToItem(0, 0)
                 }
             }
 
             LaunchedEffect(selectedDocType) {
                 if (prevDocTypeKey != selectedDocType) {
                     prevDocTypeKey = selectedDocType
-                    listState.scrollToItem(0)
+                    savedAllScrollIndex = 0
+                    savedAllScrollOffset = 0
+                    listState.scrollToItem(0, 0)
                 }
             }
 
@@ -748,9 +750,9 @@ fun FileBrowserScreen(
                     }
                     prevFolderChip = selectedFolderCategory
                     if (selectedFolderCategory == "All") {
-                        listState.scrollToItem(savedAllScrollIndex, savedAllScrollOffset)
+                        listState.scrollToItem(savedAllScrollIndex.coerceAtLeast(0), savedAllScrollOffset.coerceAtLeast(0))
                     } else {
-                        listState.scrollToItem(0)
+                        listState.scrollToItem(0, 0)
                     }
                 }
             }
@@ -1741,26 +1743,30 @@ private fun FastScrollEdgeBar(
                 .testTag("fast_scroll_edge_bar")
         ) {
             val density = LocalDensity.current
-            val thumbHeightDp = 52.dp
+            val thumbHeightDp = 58.dp
             val maxTravelPx = with(density) { (maxHeight - thumbHeightDp).toPx().coerceAtLeast(1f) }
             val activeFraction = if (isDragging) dragFraction else scrollFraction
             val offsetYPx = (activeFraction * maxTravelPx).roundToInt()
+            var lastJumpIndex by remember { mutableIntStateOf(-1) }
 
             fun jumpToFraction(yPx: Float) {
                 val frac = (yPx / maxTravelPx).coerceIn(0f, 1f)
                 dragFraction = frac
                 val targetIndex = (frac * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
-                coroutineScope.launch {
-                    listState.scrollToItem(targetIndex)
+                if (targetIndex != lastJumpIndex) {
+                    lastJumpIndex = targetIndex
+                    coroutineScope.launch {
+                        listState.scrollToItem(targetIndex, 0)
+                    }
                 }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(totalItems, maxTravelPx, offsetYPx) {
+                    .pointerInput(totalItems, maxTravelPx) {
                         val thumbPx = thumbHeightDp.toPx()
-                        val grabPadPx = 18.dp.toPx()
+                        val grabPadPx = 24.dp.toPx()
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = true)
                             val currentThumbTop = (if (isDragging) dragFraction else scrollFraction) * maxTravelPx
@@ -1770,6 +1776,7 @@ private fun FastScrollEdgeBar(
                             down.consume()
                             isDragging = true
                             isVisible = true
+                            lastJumpIndex = -1
                             activityTick++
                             jumpToFraction(down.position.y - thumbPx / 2f)
                             try {
@@ -1783,6 +1790,7 @@ private fun FastScrollEdgeBar(
                                 }
                             } finally {
                                 isDragging = false
+                                lastJumpIndex = -1
                                 activityTick++
                             }
                         }
@@ -1796,23 +1804,23 @@ private fun FastScrollEdgeBar(
                         .width(4.dp)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
                 )
 
-                // Draggable fast-scroll thumb pill
+                // Draggable fast-scroll thumb pill (wider & easier to grip while files glide smoothly)
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (isDragging) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
                     },
-                    shadowElevation = 4.dp,
+                    shadowElevation = if (isDragging) 8.dp else 4.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 4.dp)
+                        .padding(end = 3.dp)
                         .offset { IntOffset(0, offsetYPx) }
-                        .width(if (isDragging) 14.dp else 10.dp)
+                        .width(if (isDragging) 18.dp else 12.dp)
                         .height(thumbHeightDp)
                 ) {}
             }

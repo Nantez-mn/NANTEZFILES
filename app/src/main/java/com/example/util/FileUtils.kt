@@ -119,10 +119,10 @@ object FileUtils {
                 mimeType.startsWith("video/") -> FileCategory.VIDEOS
             ext in setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "amr", "wma", "mid", "midi", "3ga") ||
                 mimeType.startsWith("audio/") -> FileCategory.AUDIO
-            ext in setOf("zip", "gz", "gzip", "tgz", "tar", "7z", "rar") ||
-                folderLower.contains("converted") -> FileCategory.ARCHIVES
-            ext in setOf("pdf", "doc", "docx", "txt", "md", "markdown", "html", "htm", "csv", "tsv", "json", "xml", "rtf", "xlsx", "xls", "pptx", "ppt", "log", "tex", "ltx", "bib", "cls", "sty") ->
+            ext in setOf("zip", "gz", "gzip", "tgz", "tar", "7z", "rar") -> FileCategory.ARCHIVES
+            ext in setOf("pdf", "doc", "docx", "odt", "txt", "md", "markdown", "html", "htm", "csv", "tsv", "json", "xml", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp", "log", "tex", "ltx", "bib", "cls", "sty") ->
                 FileCategory.DOCUMENTS
+            folderLower.contains("converted") -> FileCategory.ARCHIVES
             folderLower.contains("download") -> FileCategory.DOWNLOADS
             else -> FileCategory.DOCUMENTS
         }

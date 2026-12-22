@@ -513,6 +513,42 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Fast pull-to-refresh: detects and imports ONLY newly added/modified files since the last
+     * sync without rescanning the whole device library. Falls back to a full scan only if empty.
+     */
+    fun performQuickTabRefresh(silent: Boolean = false) {
+        if (_isScanning.value) return
+        viewModelScope.launch {
+            val nonSafeCount = withContext(Dispatchers.IO) { fileRepository.getNonSafeCount() }
+            if (nonSafeCount == 0) {
+                performManualScan(silent = silent)
+                return@launch
+            }
+            _isScanning.value = true
+            try {
+                val nowMs = System.currentTimeMillis()
+                val prevSec = (lastIncrementalSyncWallMs.takeIf { it > 0L } ?: (nowMs - 86_400_000L)) / 1000L
+                val deltaCount = withContext(Dispatchers.IO) {
+                    fileRepository.syncIncrementalMediaChanges(prevSec)
+                }
+                lastIncrementalSyncWallMs = nowMs
+                uiPrefs.edit().putLong("last_incremental_sync_ms", nowMs).apply()
+                if (!silent) {
+                    _events.emit(
+                        if (deltaCount > 0) "Added $deltaCount new/updated file(s)"
+                        else "Up to date"
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                _events.emit("Refresh failed: ${t.message ?: t::class.java.simpleName}")
+            } finally {
+                _isScanning.value = false
+            }
+        }
+    }
+
     fun performManualScan(silent: Boolean = false, force: Boolean = false) {
         if (_isScanning.value) {
             if (force) {

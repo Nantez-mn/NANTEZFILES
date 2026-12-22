@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.WifiTethering
 import com.example.media.AudioPlaybackController
 import com.example.media.AudioPlaybackState
 import com.example.ui.components.FolderPickerTransferDialog
@@ -132,6 +133,7 @@ import com.example.ui.screens.FilePreviewScreen
 import com.example.ui.screens.FilesHomeScreen
 import com.example.ui.screens.ImageEditorModal
 import com.example.ui.screens.MediaStudioHubScreen
+import com.example.ui.screens.NantezShareScreen
 import com.example.ui.screens.SafeFolderScreen
 import com.example.ui.screens.TrashScreen
 import com.example.ui.theme.AppThemeMode
@@ -150,6 +152,7 @@ private const val ROUTE_PREVIEW = "preview"
 private const val ROUTE_DOC_VIEWER = "doc_viewer"
 private const val ROUTE_EDITOR = "editor"
 private const val ROUTE_APP_INSPECTOR = "app_inspector"
+private const val ROUTE_FILE_SHARE = "file_share"
 
 @Composable
 fun VioletFilesApp(
@@ -526,6 +529,18 @@ fun VioletFilesApp(
                                 .testTag("drawer_folders_item")
                         )
                         NavigationDrawerItem(
+                            label = { Text("File Share (Fast Wi-Fi)") },
+                            icon = { Icon(Icons.Rounded.WifiTethering, null, tint = MaterialTheme.colorScheme.primary) },
+                            selected = currentRoute == ROUTE_FILE_SHARE,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(ROUTE_FILE_SHARE)
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_file_share_item")
+                        )
+                        NavigationDrawerItem(
                             label = { Text("Trash") },
                             badge = if (uiState.trashItems.isNotEmpty()) {
                                 { Text("${uiState.trashItems.size}") }
@@ -780,7 +795,7 @@ fun VioletFilesApp(
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onSearchQueryChange = viewModel::setSearchQuery,
                             onCycleTheme = viewModel::cycleThemeMode,
-                            onManualRescan = { viewModel.performManualScan() },
+                            onManualRescan = { viewModel.performQuickTabRefresh() },
                             onRequestAllFilesAccess = ::requestAllFilesAccess,
                             onOpenRecentAll = { navController.navigate("browser/RECENT") },
                             onOpenCategory = { cat ->
@@ -826,7 +841,8 @@ fun VioletFilesApp(
                             onBatchMoveTo = { files -> pendingTransferDialog = files to false },
                             onEditImage = { file -> imageEditTarget = file },
                             onTogglePin = viewModel::togglePin,
-                            onOpenAppInspector = { navController.navigate(ROUTE_APP_INSPECTOR) }
+                            onOpenAppInspector = { navController.navigate(ROUTE_APP_INSPECTOR) },
+                            onOpenFileShare = { navController.navigate(ROUTE_FILE_SHARE) }
                         )
                     }
 
@@ -860,7 +876,7 @@ fun VioletFilesApp(
                             onToggleSelect = viewModel::toggleSelection,
                             onSelectAll = viewModel::selectAll,
                             onClearSelection = viewModel::clearSelection,
-                            onManualRescan = { viewModel.performManualScan() },
+                            onManualRescan = { viewModel.performQuickTabRefresh() },
                             onCreateFolder = viewModel::createSubfolder,
                             onPreviewFile = ::navigateToPreview,
                             onEditFile = { file -> navigateToEditor(file, null) },
@@ -1043,6 +1059,40 @@ fun VioletFilesApp(
                                     sourceTag = "APK"
                                 )
                                 shareFile(fake)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_FILE_SHARE) {
+                        NantezShareScreen(
+                            uiState = uiState,
+                            onBack = { navController.popBackStack() },
+                            onFileReceived = { savedFile ->
+                                viewModel.fileRepository.upsertSingleFileFromPath(savedFile)
+                            },
+                            onPreviewReceivedPath = { path ->
+                                val f = java.io.File(path)
+                                if (f.exists()) {
+                                    val ext = FileUtils.getExtension(f.name)
+                                    val mime = FileUtils.inferMimeType(f.name)
+                                    val parentName = f.parentFile?.name ?: "NantezReceived"
+                                    val mf = ManagedFile(
+                                        id = f.absolutePath,
+                                        name = f.name,
+                                        extension = ext,
+                                        mimeType = mime,
+                                        sizeBytes = f.length(),
+                                        lastModified = f.lastModified(),
+                                        uriString = "file://${f.absolutePath}",
+                                        mediaContentUri = "",
+                                        parentFolder = parentName,
+                                        relativePath = f.absolutePath,
+                                        category = FileUtils.classifyCategory(ext, mime, parentName),
+                                        origin = com.example.model.FileOrigin.EXTERNAL_STORAGE,
+                                        sourceTag = "Shared"
+                                    )
+                                    navigateToPreview(mf)
+                                }
                             }
                         )
                     }

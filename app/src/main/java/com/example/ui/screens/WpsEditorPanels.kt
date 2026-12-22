@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,17 +39,26 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
+import androidx.compose.material.icons.automirrored.rounded.FormatIndentDecrease
+import androidx.compose.material.icons.automirrored.rounded.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.FormatClear
 import androidx.compose.material.icons.rounded.FormatColorFill
 import androidx.compose.material.icons.rounded.FormatColorText
 import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatLineSpacing
 import androidx.compose.material.icons.rounded.FormatStrikethrough
 import androidx.compose.material.icons.rounded.FormatUnderlined
 import androidx.compose.material.icons.rounded.Functions
@@ -49,6 +67,18 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -143,21 +173,144 @@ private fun composeFontFamilyForName(fontName: String): FontFamily {
     }
 }
 
+private val WORD_BULLET_STYLES: List<Pair<String, String>> = listOf(
+    "•" to "Dot (•)",
+    "◦" to "Circle (◦)",
+    "▪" to "Square (▪)",
+    "→" to "Arrow (→)",
+    "✓" to "Check (✓)",
+    "1." to "Numbered (1. 2. 3.)",
+    "a." to "Letters (a. b. c.)",
+    "i." to "Roman (i. ii. iii.)"
+)
+
+private val ROMAN_NUMERALS = listOf("i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii")
+
+private fun formatFontSizeLabel(size: Float): String {
+    val rounded = (size * 10f).roundToInt() / 10f
+    return if (abs(rounded - rounded.roundToInt()) < 0.05f) {
+        rounded.roundToInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", rounded)
+    }
+}
+
+private fun nextBulletMarker(current: String): String {
+    val trimmed = current.trim()
+    val numMatch = Regex("^(\\d+)\\.$").matchEntire(trimmed)
+    if (numMatch != null) {
+        val next = (numMatch.groupValues[1].toIntOrNull() ?: 1) + 1
+        return "$next."
+    }
+    if (trimmed.length == 2 && trimmed[1] == '.' && trimmed[0] in 'a'..'y') {
+        return "${trimmed[0] + 1}."
+    }
+    val romanIdx = ROMAN_NUMERALS.indexOf(trimmed.removeSuffix(".").lowercase(Locale.US))
+    if (trimmed.endsWith(".") && romanIdx >= 0 && romanIdx + 1 < ROMAN_NUMERALS.size) {
+        return "${ROMAN_NUMERALS[romanIdx + 1]}."
+    }
+    return trimmed.ifEmpty { "•" }
+}
+
+private fun savePickedImageToCache(context: Context, uri: Uri): Triple<String, Int, Int>? {
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        val maxDim = 1024
+        var sample = 1
+        while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bmp = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decodeOpts)
+        } ?: return@runCatching null
+        val dir = File(context.cacheDir, "editor_images").apply { mkdirs() }
+        val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        val w = bmp.width
+        val h = bmp.height
+        bmp.recycle()
+        Triple(outFile.absolutePath, w, h)
+    }.getOrNull()
+}
+
 @Composable
 fun WordBlockEditorBody(
     blocks: MutableList<EditableWordBlock>,
     onAddHeading: () -> Unit,
     onAddParagraph: () -> Unit,
     onAddBullet: () -> Unit,
-    onAddTable: () -> Unit
+    onAddTable: () -> Unit,
+    nextUidProvider: () -> Long = { System.nanoTime() }
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeUid by remember(blocks.size) { mutableStateOf(blocks.firstOrNull()?.uid) }
     var paperMode by remember { mutableStateOf(true) }
     var showFontMenu by remember { mutableStateOf(false) }
     var showSizeDialog by remember { mutableStateOf(false) }
     var showStyleMenu by remember { mutableStateOf(false) }
+    var showBulletMenu by remember { mutableStateOf(false) }
     var showHighlightRow by remember { mutableStateOf(false) }
     var showColorRow by remember { mutableStateOf(false) }
+    var showFindReplaceDialog by remember { mutableStateOf(false) }
+    var caseModeIndex by remember { mutableIntStateOf(0) }
+
+    val undoStack = remember { androidx.compose.runtime.mutableStateListOf<List<EditableWordBlock>>() }
+    val redoStack = remember { androidx.compose.runtime.mutableStateListOf<List<EditableWordBlock>>() }
+
+    fun pushUndoSnapshot() {
+        val snap = blocks.toList()
+        if (undoStack.lastOrNull() == snap) return
+        if (undoStack.size >= 25) undoStack.removeAt(0)
+        undoStack.add(snap)
+        redoStack.clear()
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        redoStack.add(blocks.toList())
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        blocks.clear()
+        blocks.addAll(prev)
+        activeUid = blocks.firstOrNull { it.uid == activeUid }?.uid ?: blocks.firstOrNull()?.uid
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        undoStack.add(blocks.toList())
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        blocks.clear()
+        blocks.addAll(next)
+        activeUid = blocks.firstOrNull { it.uid == activeUid }?.uid ?: blocks.firstOrNull()?.uid
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { savePickedImageToCache(context, uri) }
+                if (saved != null) {
+                    pushUndoSnapshot()
+                    val (path, w, h) = saved
+                    val newBlock = EditableWordBlock.ImageBlock(
+                        uid = nextUidProvider(),
+                        imagePath = path,
+                        widthPx = w,
+                        heightPx = h
+                    )
+                    val insertPos = (blocks.indexOfFirst { it.uid == activeUid }.takeIf { it >= 0 } ?: blocks.lastIndex) + 1
+                    blocks.add(insertPos.coerceIn(0, blocks.size), newBlock)
+                    activeUid = newBlock.uid
+                }
+            }
+        }
+    }
 
     val activeIdx = blocks.indexOfFirst { it.uid == activeUid }.takeIf { it >= 0 } ?: 0
     val activeBlock = blocks.getOrNull(activeIdx)
@@ -207,14 +360,22 @@ fun WordBlockEditorBody(
         is EditableWordBlock.Heading -> activeBlock.alignment
         else -> "LEFT"
     }
+    val currentLineSpacing = when (activeBlock) {
+        is EditableWordBlock.Paragraph -> activeBlock.lineSpacing
+        is EditableWordBlock.Heading -> activeBlock.lineSpacing
+        else -> 1.42f
+    }
+    val currentBulletStyle = (activeBlock as? EditableWordBlock.Paragraph)?.bulletStyle ?: "•"
     val currentStyleLabel = when (activeBlock) {
         is EditableWordBlock.Heading -> "H${activeBlock.level}"
         is EditableWordBlock.Paragraph -> "Normal"
+        is EditableWordBlock.ImageBlock -> "Image"
         else -> "Table"
     }
 
     fun updateActiveFontSize(newSize: Float) {
-        val clamped = newSize.coerceIn(8f, 96f)
+        val clamped = ((newSize * 10f).roundToInt() / 10f).coerceIn(6f, 120f)
+        pushUndoSnapshot()
         when (activeBlock) {
             is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
             is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
@@ -275,6 +436,7 @@ fun WordBlockEditorBody(
                 is EditableWordBlock.Heading -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                 is EditableWordBlock.Paragraph -> b.text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                 is EditableWordBlock.Table -> b.rows.flatten().sumOf { c -> c.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+                is EditableWordBlock.ImageBlock -> b.caption.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
             }
         }
     }
@@ -354,7 +516,24 @@ fun WordBlockEditorBody(
                             }
                         }
                     }
-                    // Exact Font Size − [number] +
+                    // Undo / Redo
+                    item {
+                        IconButton(
+                            enabled = undoStack.isNotEmpty(),
+                            onClick = { performUndo() }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    item {
+                        IconButton(
+                            enabled = redoStack.isNotEmpty(),
+                            onClick = { performRedo() }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    // Exact Font Size − [number incl. decimals] +
                     item {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -363,23 +542,21 @@ fun WordBlockEditorBody(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     enabled = isEditableText,
-                                    onClick = { updateActiveFontSize(currentFontSizeSp - 1f) },
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = { updateActiveFontSize(currentFontSizeSp - 1f) }
                                 ) {
                                     Icon(Icons.Rounded.Remove, "Decrease font size", modifier = Modifier.size(16.dp))
                                 }
                                 Text(
-                                    text = "${currentFontSizeSp.toInt()}",
+                                    text = formatFontSizeLabel(currentFontSizeSp),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
                                         .clickable(enabled = isEditableText) { showSizeDialog = true }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        .padding(horizontal = 6.dp, vertical = 10.dp)
                                 )
                                 IconButton(
                                     enabled = isEditableText,
-                                    onClick = { updateActiveFontSize(currentFontSizeSp + 1f) },
-                                    modifier = Modifier.size(34.dp)
+                                    onClick = { updateActiveFontSize(currentFontSizeSp + 1f) }
                                 ) {
                                     Icon(Icons.Rounded.Add, "Increase font size", modifier = Modifier.size(16.dp))
                                 }
@@ -513,31 +690,188 @@ fun WordBlockEditorBody(
                             }
                         )
                     }
-                    // Bullet Toggle
+                    // Bullet & Numbering Toggle + Style Dropdown
                     item {
                         val isBullet = (activeBlock as? EditableWordBlock.Paragraph)?.isBullet == true
-                        FilterChip(
-                            selected = isBullet,
-                            enabled = activeBlock is EditableWordBlock.Paragraph,
+                        Box {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(
+                                    selected = isBullet,
+                                    enabled = activeBlock is EditableWordBlock.Paragraph,
+                                    onClick = {
+                                        if (activeBlock is EditableWordBlock.Paragraph) {
+                                            pushUndoSnapshot()
+                                            blocks[activeIdx] = activeBlock.copy(
+                                                isBullet = !activeBlock.isBullet,
+                                                bulletStyle = activeBlock.bulletStyle.ifBlank { "•" }
+                                            )
+                                        }
+                                    },
+                                    label = {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Toggle bullet", modifier = Modifier.size(16.dp))
+                                            Text(currentBulletStyle, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                )
+                                IconButton(
+                                    enabled = activeBlock is EditableWordBlock.Paragraph,
+                                    onClick = { showBulletMenu = true }
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDropDown, "Choose bullet or numbering style")
+                                }
+                            }
+                            DropdownMenu(expanded = showBulletMenu, onDismissRequest = { showBulletMenu = false }) {
+                                WORD_BULLET_STYLES.forEach { (marker, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        trailingIcon = if (isBullet && currentBulletStyle == marker) {
+                                            { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            showBulletMenu = false
+                                            if (activeBlock is EditableWordBlock.Paragraph) {
+                                                pushUndoSnapshot()
+                                                blocks[activeIdx] = activeBlock.copy(isBullet = true, bulletStyle = marker)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Outdent / Indent
+                    item {
+                        IconButton(
+                            enabled = isEditableText,
                             onClick = {
-                                if (activeBlock is EditableWordBlock.Paragraph) {
-                                    blocks[activeIdx] = activeBlock.copy(isBullet = !activeBlock.isBullet)
+                                pushUndoSnapshot()
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel - 1).coerceAtLeast(0))
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel - 1).coerceAtLeast(0))
+                                    else -> Unit
+                                }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.FormatIndentDecrease, "Decrease indent", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    item {
+                        IconButton(
+                            enabled = isEditableText,
+                            onClick = {
+                                pushUndoSnapshot()
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel + 1).coerceAtMost(4))
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel + 1).coerceAtMost(4))
+                                    else -> Unit
+                                }
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.FormatIndentIncrease, "Increase indent", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    // Line spacing cycle
+                    item {
+                        AssistChip(
+                            enabled = isEditableText,
+                            onClick = {
+                                pushUndoSnapshot()
+                                val nextSpacing = when {
+                                    currentLineSpacing < 1.1f -> 1.15f
+                                    currentLineSpacing < 1.4f -> 1.5f
+                                    currentLineSpacing < 1.8f -> 2.0f
+                                    else -> 1.0f
+                                }
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(lineSpacing = nextSpacing)
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(lineSpacing = nextSpacing)
+                                    else -> Unit
                                 }
                             },
-                            label = { Icon(Icons.AutoMirrored.Rounded.FormatListBulleted, "Toggle bullet", modifier = Modifier.size(16.dp)) }
+                            leadingIcon = { Icon(Icons.Rounded.FormatLineSpacing, null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(formatFontSizeLabel(currentLineSpacing)) }
+                        )
+                    }
+                    // Case Transform (Aa -> AA -> aa)
+                    item {
+                        AssistChip(
+                            enabled = isEditableText,
+                            onClick = {
+                                pushUndoSnapshot()
+                                val mode = caseModeIndex % 3
+                                caseModeIndex++
+                                val transform: (String) -> String = { s ->
+                                    when (mode) {
+                                        0 -> s.uppercase(Locale.getDefault())
+                                        1 -> s.lowercase(Locale.getDefault())
+                                        else -> s.split(" ").joinToString(" ") { w ->
+                                            w.lowercase(Locale.getDefault()).replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                                        }
+                                    }
+                                }
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(text = transform(activeBlock.text))
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(text = transform(activeBlock.text))
+                                    else -> Unit
+                                }
+                            },
+                            label = { Text("Aa", fontWeight = FontWeight.Bold) }
+                        )
+                    }
+                    // Clear Formatting
+                    item {
+                        IconButton(
+                            enabled = isEditableText,
+                            onClick = {
+                                pushUndoSnapshot()
+                                when (activeBlock) {
+                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(
+                                        bold = false, italic = false, underline = false, strikethrough = false,
+                                        highlightHex = null, textColorHex = null, fontFamily = "Calibri",
+                                        fontSizeSp = 15f, alignment = "LEFT", lineSpacing = 1.42f, indentLevel = 0
+                                    )
+                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(
+                                        italic = false, underline = false, strikethrough = false,
+                                        highlightHex = null, textColorHex = null, fontFamily = "Calibri",
+                                        fontSizeSp = null, alignment = "LEFT", lineSpacing = 1.25f, indentLevel = 0
+                                    )
+                                    else -> Unit
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.FormatClear, "Clear formatting", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    // Find & Replace
+                    item {
+                        IconButton(onClick = { showFindReplaceDialog = true }) {
+                            Icon(Icons.Rounded.FindReplace, "Find and replace", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    // Insert Image via Photo Picker
+                    item {
+                        AssistChip(
+                            onClick = {
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Image") }
                         )
                     }
                     item {
-                        AssistChip(onClick = onAddHeading, label = { Text("+ Heading") })
+                        AssistChip(onClick = { pushUndoSnapshot(); onAddHeading() }, label = { Text("+ Heading") })
                     }
                     item {
-                        AssistChip(onClick = onAddParagraph, label = { Text("+ Text") })
+                        AssistChip(onClick = { pushUndoSnapshot(); onAddParagraph() }, label = { Text("+ Text") })
                     }
                     item {
-                        AssistChip(onClick = onAddBullet, label = { Text("+ Bullet") })
+                        AssistChip(onClick = { pushUndoSnapshot(); onAddBullet() }, label = { Text("+ Bullet") })
                     }
                     item {
-                        AssistChip(onClick = onAddTable, label = { Text("+ Table") })
+                        AssistChip(onClick = { pushUndoSnapshot(); onAddTable() }, label = { Text("+ Table") })
                     }
                     item {
                         FilterChip(
@@ -631,9 +965,9 @@ fun WordBlockEditorBody(
             }
         }
 
-        // Exact Font Size Dialog
+        // Exact Font Size Dialog (supports decimal sizes like 20.4!)
         if (showSizeDialog && isEditableText) {
-            var sizeInput by remember(currentFontSizeSp) { mutableStateOf(currentFontSizeSp.toInt().toString()) }
+            var sizeInput by remember(currentFontSizeSp) { mutableStateOf(formatFontSizeLabel(currentFontSizeSp)) }
             AlertDialog(
                 onDismissRequest = { showSizeDialog = false },
                 title = { Text("Font size (pt)") },
@@ -641,18 +975,30 @@ fun WordBlockEditorBody(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = sizeInput,
-                            onValueChange = { raw -> sizeInput = raw.filter { it.isDigit() }.take(3) },
+                            onValueChange = { raw ->
+                                val cleaned = buildString {
+                                    var seenDot = false
+                                    for (ch in raw) {
+                                        if (ch.isDigit()) append(ch)
+                                        else if (ch == '.' && !seenDot) {
+                                            seenDot = true
+                                            append(ch)
+                                        }
+                                    }
+                                }.take(5)
+                                sizeInput = cleaned
+                            },
                             singleLine = true,
-                            label = { Text("Enter size (8–96)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = { Text("Enter size (6–120, decimals OK)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(WORD_FONT_SIZES_SP) { preset ->
                                 FilterChip(
                                     selected = sizeInput.toFloatOrNull() == preset,
-                                    onClick = { sizeInput = preset.toInt().toString() },
-                                    label = { Text("${preset.toInt()}") }
+                                    onClick = { sizeInput = formatFontSizeLabel(preset) },
+                                    label = { Text(formatFontSizeLabel(preset)) }
                                 )
                             }
                         }
@@ -666,6 +1012,71 @@ fun WordBlockEditorBody(
                 },
                 dismissButton = {
                     TextButton(onClick = { showSizeDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        // Find & Replace Dialog
+        if (showFindReplaceDialog) {
+            var findText by remember { mutableStateOf("") }
+            var replaceText by remember { mutableStateOf("") }
+            var matchCount by remember(findText, blocks.toList()) {
+                mutableIntStateOf(
+                    if (findText.isEmpty()) 0
+                    else blocks.sumOf { b ->
+                        when (b) {
+                            is EditableWordBlock.Heading -> Regex(Regex.escape(findText), RegexOption.IGNORE_CASE).findAll(b.text).count()
+                            is EditableWordBlock.Paragraph -> Regex(Regex.escape(findText), RegexOption.IGNORE_CASE).findAll(b.text).count()
+                            is EditableWordBlock.Table -> b.rows.flatten().sumOf { c -> Regex(Regex.escape(findText), RegexOption.IGNORE_CASE).findAll(c).count() }
+                            is EditableWordBlock.ImageBlock -> 0
+                        }
+                    }
+                )
+            }
+            AlertDialog(
+                onDismissRequest = { showFindReplaceDialog = false },
+                title = { Text("Find & Replace") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = findText,
+                            onValueChange = { findText = it },
+                            singleLine = true,
+                            label = { Text("Find") },
+                            supportingText = {
+                                if (findText.isNotEmpty()) Text("$matchCount match(es) found")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = replaceText,
+                            onValueChange = { replaceText = it },
+                            singleLine = true,
+                            label = { Text("Replace with") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = findText.isNotEmpty() && matchCount > 0,
+                        onClick = {
+                            pushUndoSnapshot()
+                            val rx = Regex(Regex.escape(findText), RegexOption.IGNORE_CASE)
+                            for (i in blocks.indices) {
+                                blocks[i] = when (val b = blocks[i]) {
+                                    is EditableWordBlock.Heading -> b.copy(text = rx.replace(b.text, Regex.escapeReplacement(replaceText)))
+                                    is EditableWordBlock.Paragraph -> b.copy(text = rx.replace(b.text, Regex.escapeReplacement(replaceText)))
+                                    is EditableWordBlock.Table -> b.copy(rows = b.rows.map { r -> r.map { c -> rx.replace(c, Regex.escapeReplacement(replaceText)) } })
+                                    is EditableWordBlock.ImageBlock -> b
+                                }
+                            }
+                            showFindReplaceDialog = false
+                        }
+                    ) { Text("Replace All") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showFindReplaceDialog = false }) { Text("Close") }
                 }
             )
         }
@@ -764,9 +1175,11 @@ fun WordBlockEditorBody(
                                             block.strikethrough -> TextDecoration.LineThrough
                                             else -> TextDecoration.None
                                         }
+                                        val indentPad = (block.indentLevel * 18).dp
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .padding(start = indentPad)
                                                 .then(
                                                     if (pBg != null) Modifier.background(pBg, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)
                                                     else Modifier
@@ -775,22 +1188,50 @@ fun WordBlockEditorBody(
                                         ) {
                                             if (block.isBullet) {
                                                 Text(
-                                                    text = "•  ",
+                                                    text = "${block.bulletStyle}  ",
                                                     color = Color(0xFF6535CA),
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = (block.fontSizeSp + 1f).sp
+                                                    fontSize = (block.fontSizeSp + 0.5f).sp
                                                 )
                                             }
                                             BasicTextField(
                                                 value = block.text,
-                                                onValueChange = {
+                                                onValueChange = { newVal ->
                                                     activeUid = block.uid
-                                                    blocks[idx] = block.copy(text = it)
+                                                    if (block.isBullet && newVal.contains('\n')) {
+                                                        pushUndoSnapshot()
+                                                        if (block.text.isBlank() && newVal.trim().isEmpty()) {
+                                                            // Enter on empty bullet exits list mode (Office behavior)
+                                                            blocks[idx] = block.copy(isBullet = false, text = "")
+                                                        } else {
+                                                            val parts = newVal.split('\n')
+                                                            val head = parts.first()
+                                                            blocks[idx] = block.copy(text = head)
+                                                            var cursorMarker = block.bulletStyle
+                                                            var insertAt = idx + 1
+                                                            var lastUid = block.uid
+                                                            for (pIdx in 1 until parts.size) {
+                                                                cursorMarker = nextBulletMarker(cursorMarker)
+                                                                val newUid = nextUidProvider()
+                                                                val nextPara = block.copy(
+                                                                    uid = newUid,
+                                                                    text = parts[pIdx],
+                                                                    bulletStyle = cursorMarker
+                                                                )
+                                                                blocks.add(insertAt.coerceIn(0, blocks.size), nextPara)
+                                                                insertAt++
+                                                                lastUid = newUid
+                                                            }
+                                                            activeUid = lastUid
+                                                        }
+                                                    } else {
+                                                        blocks[idx] = block.copy(text = newVal)
+                                                    }
                                                 },
                                                 textStyle = TextStyle(
                                                     color = pColor,
                                                     fontSize = block.fontSizeSp.sp,
-                                                    lineHeight = (block.fontSizeSp * 1.42f).sp,
+                                                    lineHeight = (block.fontSizeSp * block.lineSpacing).sp,
                                                     fontFamily = composeFontFamilyForName(block.fontFamily),
                                                     fontWeight = if (block.bold) FontWeight.Bold else FontWeight.Normal,
                                                     fontStyle = if (block.italic) FontStyle.Italic else FontStyle.Normal,
@@ -802,6 +1243,53 @@ fun WordBlockEditorBody(
                                                 decorationBox = { inner ->
                                                     if (block.text.isEmpty()) {
                                                         Text("Type text here…", color = paperMuted, fontSize = block.fontSizeSp.sp)
+                                                    }
+                                                    inner()
+                                                }
+                                            )
+                                        }
+                                    }
+                                    is EditableWordBlock.ImageBlock -> {
+                                        val bmp = remember(block.imagePath) {
+                                            runCatching {
+                                                val opts = BitmapFactory.Options().apply {
+                                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                                }
+                                                BitmapFactory.decodeFile(block.imagePath, opts)
+                                            }.getOrNull()
+                                        }
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = block.caption.ifBlank { "Document image" },
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 260.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = block.caption,
+                                                onValueChange = { newCap ->
+                                                    activeUid = block.uid
+                                                    blocks[idx] = block.copy(caption = newCap)
+                                                },
+                                                textStyle = TextStyle(
+                                                    color = paperMuted,
+                                                    fontSize = 12.sp,
+                                                    fontStyle = FontStyle.Italic,
+                                                    textAlign = TextAlign.Center
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.fillMaxWidth(),
+                                                decorationBox = { inner ->
+                                                    if (block.caption.isEmpty()) {
+                                                        Text("Add caption (optional)…", color = paperMuted.copy(alpha = 0.6f), fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                                                     }
                                                     inner()
                                                 }
@@ -1038,8 +1526,56 @@ fun ExcelGridEditorBody(rows: MutableList<MutableList<String>>) {
                         formulaDraft = formula
                         commitFormula(formula)
                     },
-                    label = { Text("=SUM Col") },
+                    label = { Text("=SUM") },
                     leadingIcon = { Icon(Icons.Rounded.Functions, null, modifier = Modifier.size(16.dp)) }
+                )
+            }
+            item {
+                AssistChip(
+                    onClick = {
+                        val colChar = columnLetters(selCol)
+                        val endRow = selRow.coerceAtLeast(2)
+                        val formula = "=AVERAGE(${colChar}2:${colChar}$endRow)"
+                        formulaDraft = formula
+                        commitFormula(formula)
+                    },
+                    label = { Text("=AVG") }
+                )
+            }
+            item {
+                AssistChip(
+                    onClick = {
+                        val colChar = columnLetters(selCol)
+                        val endRow = selRow.coerceAtLeast(2)
+                        val formula = "=COUNT(${colChar}2:${colChar}$endRow)"
+                        formulaDraft = formula
+                        commitFormula(formula)
+                    },
+                    label = { Text("=COUNT") }
+                )
+            }
+            item {
+                AssistChip(
+                    onClick = {
+                        val colChar = columnLetters(selCol)
+                        val endRow = selRow.coerceAtLeast(2)
+                        val formula = "=MIN(${colChar}2:${colChar}$endRow)"
+                        formulaDraft = formula
+                        commitFormula(formula)
+                    },
+                    label = { Text("=MIN") }
+                )
+            }
+            item {
+                AssistChip(
+                    onClick = {
+                        val colChar = columnLetters(selCol)
+                        val endRow = selRow.coerceAtLeast(2)
+                        val formula = "=MAX(${colChar}2:${colChar}$endRow)"
+                        formulaDraft = formula
+                        commitFormula(formula)
+                    },
+                    label = { Text("=MAX") }
                 )
             }
             if (rows.size > 1) {

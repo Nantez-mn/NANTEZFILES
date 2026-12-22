@@ -240,6 +240,33 @@ fun DocumentEditorScreen(
     var localPdfFile by remember(activeFile?.id, activeKind) { mutableStateOf<File?>(null) }
     var pdfTextLoaded by remember(activeFile?.id, activeKind) { mutableStateOf(false) }
 
+    // Unsaved changes guard state
+    var initialSnapshot by remember(activeFile?.id, activeKind, initialTemplateId) { mutableStateOf<String?>(null) }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
+    var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun computeCurrentSnapshot(): String = buildString {
+        append(fileName)
+        append('|')
+        when (activeKind) {
+            EditorKind.WORD -> wordBlocks.forEach { append(it.toString()).append(';') }
+            EditorKind.PDF -> {
+                pdfPages.forEach { p ->
+                    append(p.rotationDegrees).append(',')
+                    append(p.annotations.hashCode()).append(',')
+                    append(p.strokes.hashCode()).append(';')
+                }
+                append('#')
+                pdfTextBlocks.forEach { append(it.toString()).append(';') }
+            }
+            EditorKind.EXCEL -> sheetRows.forEach { r -> append(r.joinToString("\u0001")).append("\u0002") }
+            EditorKind.SLIDES -> slides.forEach { append(it.toString()).append(';') }
+            EditorKind.LATEX, EditorKind.TEXT -> append(rawTextContent)
+        }
+    }
+
+    val isDirty = !isLoading && initialSnapshot != null && computeCurrentSnapshot() != initialSnapshot
+
     LaunchedEffect(activeFile?.id, activeKind, initialTemplateId) {
         isLoading = true
         when (activeKind) {
@@ -336,6 +363,7 @@ fun DocumentEditorScreen(
             }
         }
         isLoading = false
+        initialSnapshot = computeCurrentSnapshot()
     }
 
     fun resolveTargetFile(desiredExt: String): File {
@@ -356,16 +384,107 @@ fun DocumentEditorScreen(
         }
     }
 
-    fun stepBackOrExit() {
-        when {
-            activeKind == EditorKind.PDF && pdfEditorSubTab != 0 -> pdfEditorSubTab = 0
-            enteredFromHub -> onSwitchToHub()
-            else -> onBack()
+    fun performSaveDocument(afterSave: (() -> Unit)? = null) {
+        scope.launch {
+            isSaving = true
+            val ext = when (activeKind) {
+                EditorKind.WORD -> "docx"
+                EditorKind.PDF -> "pdf"
+                EditorKind.EXCEL -> if (fileName.endsWith(".csv", true)) "csv" else "xlsx"
+                EditorKind.SLIDES -> "pptx"
+                EditorKind.LATEX -> FileUtils.getExtension(fileName).ifBlank { "tex" }
+                EditorKind.TEXT -> FileUtils.getExtension(fileName).ifBlank { "txt" }
+            }
+            val targetOut = resolveTargetFile(ext)
+            withContext(Dispatchers.IO) {
+                when (activeKind) {
+                    EditorKind.WORD -> DocumentEditorEngine.saveWordDocx(wordBlocks, targetOut)
+                    EditorKind.PDF -> {
+                        if (pdfEditorSubTab == 0) {
+                            DocumentEditorEngine.saveEditedPdfPages(pdfPages, targetOut)
+                        } else {
+                            DocumentEditorEngine.saveWordAsPdf(pdfTextBlocks, fileName, targetOut)
+                        }
+                    }
+                    EditorKind.EXCEL -> DocumentEditorEngine.saveSpreadsheet(sheetRows.map { it.toList() }, targetOut)
+                    EditorKind.SLIDES -> DocumentEditorEngine.savePresentationPptx(slides.toList(), targetOut)
+                    EditorKind.LATEX, EditorKind.TEXT -> targetOut.writeText(rawTextContent)
+                }
+            }
+            initialSnapshot = computeCurrentSnapshot()
+            isSaving = false
+            onSavedFile(targetOut, "Saved ${targetOut.name}")
+            afterSave?.invoke()
         }
     }
 
-    BackHandler(enabled = (activeKind == EditorKind.PDF && pdfEditorSubTab != 0) || enteredFromHub) {
+    fun requestExitAction(action: () -> Unit) {
+        if (isDirty && !isSaving) {
+            pendingExitAction = action
+            showUnsavedDialog = true
+        } else {
+            action()
+        }
+    }
+
+    fun stepBackOrExit() {
+        when {
+            activeKind == EditorKind.PDF && pdfEditorSubTab != 0 -> pdfEditorSubTab = 0
+            enteredFromHub -> requestExitAction { onSwitchToHub() }
+            else -> requestExitAction { onBack() }
+        }
+    }
+
+    BackHandler(enabled = isDirty || (activeKind == EditorKind.PDF && pdfEditorSubTab != 0) || enteredFromHub) {
         stepBackOrExit()
+    }
+
+    if (showUnsavedDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showUnsavedDialog = false
+                pendingExitAction = null
+            },
+            title = { Text("Unsaved changes") },
+            text = { Text("You have unsaved edits in \"$fileName\". Would you like to save before leaving?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val exit = pendingExitAction
+                        showUnsavedDialog = false
+                        pendingExitAction = null
+                        performSaveDocument(afterSave = exit)
+                    },
+                    modifier = Modifier.testTag("unsaved_save_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showUnsavedDialog = false
+                            pendingExitAction = null
+                        },
+                        modifier = Modifier.testTag("unsaved_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                    TextButton(
+                        onClick = {
+                            val exit = pendingExitAction
+                            showUnsavedDialog = false
+                            pendingExitAction = null
+                            exit?.invoke()
+                        },
+                        modifier = Modifier.testTag("unsaved_discard_button")
+                    ) {
+                        Text("Exit without saving", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        )
     }
 
     // Lazily extract PDF text only when the user opens Document Text mode (fast PDF startup!)
@@ -424,7 +543,7 @@ fun DocumentEditorScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onSwitchToHub) {
+                    IconButton(onClick = { requestExitAction { onSwitchToHub() } }) {
                         Icon(Icons.Rounded.FolderOpen, "Templates & open documents")
                     }
                     if (activeKind != EditorKind.PDF) {
@@ -466,37 +585,7 @@ fun DocumentEditorScreen(
 
                     Button(
                         enabled = !isSaving && !isLoading,
-                        onClick = {
-                            scope.launch {
-                                isSaving = true
-                                val ext = when (activeKind) {
-                                    EditorKind.WORD -> "docx"
-                                    EditorKind.PDF -> "pdf"
-                                    EditorKind.EXCEL -> if (fileName.endsWith(".csv", true)) "csv" else "xlsx"
-                                    EditorKind.SLIDES -> "pptx"
-                                    EditorKind.LATEX -> FileUtils.getExtension(fileName).ifBlank { "tex" }
-                                    EditorKind.TEXT -> FileUtils.getExtension(fileName).ifBlank { "txt" }
-                                }
-                                val targetOut = resolveTargetFile(ext)
-                                withContext(Dispatchers.IO) {
-                                    when (activeKind) {
-                                        EditorKind.WORD -> DocumentEditorEngine.saveWordDocx(wordBlocks, targetOut)
-                                        EditorKind.PDF -> {
-                                            if (pdfEditorSubTab == 0) {
-                                                DocumentEditorEngine.saveEditedPdfPages(pdfPages, targetOut)
-                                            } else {
-                                                DocumentEditorEngine.saveWordAsPdf(pdfTextBlocks, fileName, targetOut)
-                                            }
-                                        }
-                                        EditorKind.EXCEL -> DocumentEditorEngine.saveSpreadsheet(sheetRows.map { it.toList() }, targetOut)
-                                        EditorKind.SLIDES -> DocumentEditorEngine.savePresentationPptx(slides.toList(), targetOut)
-                                        EditorKind.LATEX, EditorKind.TEXT -> targetOut.writeText(rawTextContent)
-                                    }
-                                }
-                                isSaving = false
-                                onSavedFile(targetOut, "Saved ${targetOut.name}")
-                            }
-                        },
+                        onClick = { performSaveDocument(afterSave = null) },
                         modifier = Modifier
                             .padding(end = 8.dp)
                             .testTag("editor_save_button")
@@ -553,7 +642,8 @@ fun DocumentEditorScreen(
                                     listOf(listOf("Column 1", "Column 2"), listOf("Value 1", "Value 2"))
                                 )
                             )
-                        }
+                        },
+                        nextUidProvider = { nextBlockUid++ }
                     )
                     EditorKind.PDF -> PdfEditorBody(
                         subTab = pdfEditorSubTab,

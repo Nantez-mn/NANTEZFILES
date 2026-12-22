@@ -655,7 +655,7 @@ private fun VideoMediaPlayerContent(
         }
     }
 
-    // Auto-hide floating controls after 2 seconds idle; stays open while scrolling/touching and restarts countdown once stopped
+    // Auto-hide floating controls after 4 seconds idle; stays open while scrolling/touching and restarts countdown once stopped
     LaunchedEffect(
         controlsVisible,
         controlInteractionTick,
@@ -668,7 +668,7 @@ private fun VideoMediaPlayerContent(
             !isTouchingFloatingBar &&
             !floatingChipsScrollState.isScrollInProgress
         ) {
-            delay(2000L)
+            delay(4000L)
             controlsVisible = false
         }
     }
@@ -683,7 +683,7 @@ private fun VideoMediaPlayerContent(
 
     LaunchedEffect(file.id) {
         if (videoCover == null) {
-            delay(180L)
+            delay(90L)
             if (videoCover != null || (mediaState.currentFile?.id == file.id && mediaState.isFirstVideoFrameRendered)) {
                 return@LaunchedEffect
             }
@@ -691,6 +691,16 @@ private fun VideoMediaPlayerContent(
             if (loaded != null) {
                 videoCover = loaded
             }
+        }
+    }
+
+    var showBufferingSpinner by remember(file.id) { mutableStateOf(false) }
+    LaunchedEffect(file.id, isPrepared, isFirstFrameRendered, errorMessage) {
+        if (!isFirstFrameRendered && !isPrepared && errorMessage == null) {
+            delay(280L)
+            showBufferingSpinner = true
+        } else {
+            showBufferingSpinner = false
         }
     }
 
@@ -709,18 +719,22 @@ private fun VideoMediaPlayerContent(
                     if (controlsVisible) controlInteractionTick++
                 },
                 onSeekBy = { deltaMs ->
+                    if (controlsVisible) controlInteractionTick++
                     AudioPlaybackController.seekBy(deltaMs)
                 },
                 onNextVideo = {
                     swipeDragOffsetX = 0f
+                    if (controlsVisible) controlInteractionTick++
                     if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
                 },
                 onPrevVideo = {
                     swipeDragOffsetX = 0f
+                    if (controlsVisible) controlInteractionTick++
                     if (hasPrev) onSelectTrack(activePlaylist[currentIndex - 1])
                 },
                 onHorizontalDrag = { dx ->
                     swipeDragOffsetX = dx
+                    if (controlsVisible) controlInteractionTick++
                 },
                 onHudUpdate = { hud ->
                     gestureHud = hud
@@ -802,7 +816,7 @@ private fun VideoMediaPlayerContent(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        if (!isPrepared) {
+                        if (showBufferingSpinner && !isPrepared) {
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
