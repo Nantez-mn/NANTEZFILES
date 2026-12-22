@@ -359,11 +359,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private var lastAutoScanRealtimeMs: Long = 0L
+    @Volatile
+    private var latestSortedAudioLibrary: List<ManagedFile> = emptyList()
 
     init {
         AudioPlaybackController.init(getApplication())
         AudioPlaybackController.setAudioLibraryProvider {
-            uiState.value.files.filter { com.example.ui.components.MediaFormats.isAudio(it) }
+            latestSortedAudioLibrary.ifEmpty {
+                uiState.value.files.filter { com.example.ui.components.MediaFormats.isAudio(it) }
+            }
         }
         AudioPlaybackController.setStarToggleHandler { file ->
             toggleStar(file)
@@ -378,6 +382,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     .map { it.id }
                     .toHashSet()
                 AudioPlaybackController.syncStarredState(starredIds)
+
+                val audioSort = _scopeSorts.value["AUDIO"] ?: _sortOption.value
+                val sortedAudio = sortFiles(
+                    all.filter { !it.isInSafeFolder && com.example.ui.components.MediaFormats.isAudio(it) },
+                    audioSort,
+                    _randomSeed.value
+                )
+                latestSortedAudioLibrary = sortedAudio
+                AudioPlaybackController.hydrateQueueFromLibrary(sortedAudio)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {

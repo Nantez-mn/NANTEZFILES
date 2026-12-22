@@ -452,11 +452,41 @@ object AudioPlaybackController {
 
     fun setAudioLibraryProvider(provider: (() -> List<ManagedFile>)?) {
         audioLibraryProvider = provider
-        if (provider != null && _state.value.currentFile != null && !_state.value.isVideo && _state.value.playlist.size <= 1) {
-            val hydrated = buildRestoredQueue(_state.value.currentFile!!, provider())
-            if (hydrated.isNotEmpty()) {
-                _state.update { it.copy(playlist = hydrated) }
+        if (provider != null) {
+            hydrateQueueFromLibrary(provider())
+        }
+    }
+
+    /**
+     * Hydrates a cold-restored single-item audio queue once Room emits the full cached library,
+     * so pressing Resume, Play/Pause, Next, Previous, or letting the track finish advances normally.
+     */
+    fun hydrateQueueFromLibrary(libraryAudio: List<ManagedFile>) {
+        val playableLibrary = libraryAudio.filter(::isPlayableMedia)
+        if (playableLibrary.size <= 1) return
+        val st = _state.value
+        val cur = st.currentFile ?: return
+        if (st.isVideo) return
+        if (st.playlist.size > 1) return
+
+        val hydrated = buildRestoredQueue(cur, playableLibrary)
+        if (hydrated.size <= 1) return
+
+        _state.update { current ->
+            if (current.isVideo || current.currentFile?.id != cur.id || current.playlist.size > 1) {
+                current
+            } else {
+                current.copy(playlist = hydrated)
             }
+        }
+        if (st.isPlaying) {
+            appContext?.let { ctx ->
+                prefetchSurroundingMedia(ctx, hydrated, cur.id, isVideo = false)
+                syncForegroundService(ctx)
+            }
+        }
+        if (st.positionMs > 0 || st.durationMs > 0 || st.isPlaying) {
+            persistLastPlayedAudio(cur, st.positionMs, st.durationMs, st.activeQueueTitle, hydrated)
         }
     }
 
@@ -526,15 +556,25 @@ object AudioPlaybackController {
     }
 
     private fun buildRestoredQueue(current: ManagedFile, libraryAudio: List<ManagedFile>): List<ManagedFile> {
-        if (libraryAudio.isEmpty()) return listOf(current)
-        if (savedQueueIds.isNotEmpty()) {
-            val byId = libraryAudio.associateBy { it.id }
-            val mapped = savedQueueIds.mapNotNull { byId[it] }
-            if (mapped.isNotEmpty()) {
-                return if (mapped.any { it.id == current.id }) mapped else listOf(current) + mapped
+        val playableLibrary = libraryAudio.filter(::isPlayableMedia)
+        if (playableLibrary.isEmpty()) return listOf(current)
+        if (savedQueueIds.size > 1) {
+            val byId = playableLibrary.associateBy { it.id }
+            val byUri = playableLibrary.filter { it.uriString.isNotBlank() }.associateBy { it.uriString }
+            val mapped = savedQueueIds.mapNotNull { id -> byId[id] ?: byUri[id] }.distinctBy { it.id }
+            if (mapped.size > 1) {
+                return if (mapped.any { it.id == current.id || (current.uriString.isNotBlank() && it.uriString == current.uriString) }) {
+                    mapped
+                } else {
+                    listOf(current) + mapped
+                }
             }
         }
-        return if (libraryAudio.any { it.id == current.id }) libraryAudio else listOf(current) + libraryAudio
+        return if (playableLibrary.any { it.id == current.id || (current.uriString.isNotBlank() && it.uriString == current.uriString) }) {
+            playableLibrary
+        } else {
+            listOf(current) + playableLibrary
+        }
     }
 
     private fun persistLastPlayedAudio(
@@ -545,8 +585,7 @@ object AudioPlaybackController {
         playlist: List<ManagedFile>
     ) {
         val prefs = playbackPrefs ?: return
-        val idsJoined = playlist.take(250).joinToString("\n") { it.id }
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("last_audio_id", file.id)
             .putString("last_audio_name", file.name)
             .putString("last_audio_ext", file.extension)
@@ -562,8 +601,23 @@ object AudioPlaybackController {
             .putInt("last_audio_pos_ms", posMs.coerceAtLeast(0))
             .putInt("last_audio_dur_ms", durMs.coerceAtLeast(0))
             .putString("last_audio_queue_title", queueTitle)
-            .putString("last_audio_queue_ids", idsJoined)
-            .apply()
+
+        // Never overwrite a valid multi-track saved queue with a transient 1-track queue during cold launch.
+        if (playlist.size > 1) {
+            val windowIds = if (playlist.size <= 500) {
+                playlist.map { it.id }
+            } else {
+                val center = findTrackIndexInQueue(file, playlist).coerceAtLeast(0)
+                val start = (center - 200).coerceIn(0, (playlist.size - 500).coerceAtLeast(0))
+                val end = (start + 500).coerceAtMost(playlist.size)
+                playlist.subList(start, end).map { it.id }
+            }
+            savedQueueIds = windowIds
+            editor.putString("last_audio_queue_ids", windowIds.joinToString("\n"))
+        } else if (savedQueueIds.isEmpty()) {
+            editor.putString("last_audio_queue_ids", file.id)
+        }
+        editor.apply()
     }
 
     private fun clearPersistedLastAudio() {
@@ -629,8 +683,8 @@ object AudioPlaybackController {
         val base = currentPlaylist.filter(::isPlayableMedia)
         if (isVideo || base.size > 1) return base
         val libraryAudio = audioLibraryProvider?.invoke()?.filter(::isPlayableMedia).orEmpty()
-        if (libraryAudio.isEmpty()) return base
-        return if (libraryAudio.any { it.id == currentFile.id }) libraryAudio else listOf(currentFile) + libraryAudio
+        if (libraryAudio.isEmpty()) return base.ifEmpty { listOf(currentFile) }
+        return buildRestoredQueue(currentFile, libraryAudio)
     }
 
     fun resumeOrPlayLastAudio(context: Context): Boolean {
@@ -1671,9 +1725,7 @@ object AudioPlaybackController {
             // Cold-restored last played audio: prepare & resume from saved position on first Play tap
             val restored = st.currentFile
             if (restored != null && !st.isVideo) {
-                val queue = st.playlist.ifEmpty {
-                    audioLibraryProvider?.invoke()?.let { buildRestoredQueue(restored, it) } ?: listOf(restored)
-                }
+                val queue = resolveContinuationQueue(restored, st.playlist, isVideo = false).ifEmpty { listOf(restored) }
                 val resumeSeek = restoredPendingSeekMs.coerceAtLeast(st.positionMs)
                 restoredPendingSeekMs = 0
                 startTrackInternal(
@@ -1695,9 +1747,12 @@ object AudioPlaybackController {
                 player.pause()
                 stopPositionTicker()
                 releaseCpuWakeLock()
-                _state.update { it.copy(isPlaying = false, positionMs = curPos) }
+                val queue = if (!st.isVideo && st.currentFile != null) {
+                    resolveContinuationQueue(st.currentFile, st.playlist, isVideo = false)
+                } else st.playlist
+                _state.update { it.copy(isPlaying = false, positionMs = curPos, playlist = queue) }
                 if (!st.isVideo && st.currentFile != null) {
-                    persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
+                    persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, queue)
                 } else if (st.isVideo && st.currentFile != null) {
                     saveVideoResumePosition(st.currentFile.id, curPos, st.durationMs)
                 }
@@ -1708,8 +1763,15 @@ object AudioPlaybackController {
                     player.seekTo(0)
                     _state.update { it.copy(positionMs = 0) }
                 }
+                val queue = if (!st.isVideo && st.currentFile != null) {
+                    resolveContinuationQueue(st.currentFile, st.playlist, isVideo = false)
+                } else st.playlist
                 player.start()
-                _state.update { it.copy(isPlaying = true) }
+                _state.update { it.copy(isPlaying = true, playlist = queue) }
+                if (!st.isVideo && st.currentFile != null && queue.size > st.playlist.size) {
+                    persistLastPlayedAudio(st.currentFile, st.positionMs, dur, st.activeQueueTitle, queue)
+                    prefetchSurroundingMedia(ctx, queue, st.currentFile.id, isVideo = false)
+                }
                 startPositionTicker()
             }
             syncForegroundService(ctx)
@@ -1757,9 +1819,7 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist.ifEmpty {
-            audioLibraryProvider?.invoke()?.let { buildRestoredQueue(cur, it) } ?: listOf(cur)
-        }
+        val list = resolveContinuationQueue(cur, st.playlist, st.isVideo)
         if (list.isEmpty()) return
         lastSwitchDirection = 1
         restoredPendingSeekMs = 0
@@ -1803,9 +1863,7 @@ object AudioPlaybackController {
         val ctx = appContext ?: return
         val st = _state.value
         val cur = st.currentFile ?: return
-        val list = st.playlist.ifEmpty {
-            audioLibraryProvider?.invoke()?.let { buildRestoredQueue(cur, it) } ?: listOf(cur)
-        }
+        val list = resolveContinuationQueue(cur, st.playlist, st.isVideo)
         if (list.isEmpty()) return
         lastSwitchDirection = -1
         restoredPendingSeekMs = 0

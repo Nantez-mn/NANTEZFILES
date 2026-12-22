@@ -1043,7 +1043,7 @@ fun VioletFilesApp(
                                 val base = when {
                                     target.isInSafeFolder -> uiState.safeFiles
                                     MediaFormats.isAudio(target) -> {
-                                        if (audioState.currentFile?.id == target.id && audioState.playlist.isNotEmpty()) {
+                                        if (audioState.currentFile?.id == target.id && audioState.playlist.size > 1) {
                                             audioState.playlist
                                         } else {
                                             FilesViewModel.sortFiles(
@@ -1082,7 +1082,7 @@ fun VioletFilesApp(
                                 base.filterNot { it.id in recentlyDeletedIds }
                             }
                             LaunchedEffect(computedPlaylist) {
-                                if (previewSessionPlaylist.isEmpty() && computedPlaylist.isNotEmpty()) {
+                                if ((previewSessionPlaylist.isEmpty() || previewSessionPlaylist.size <= 1) && computedPlaylist.size > previewSessionPlaylist.size) {
                                     previewSessionPlaylist = computedPlaylist
                                 }
                             }
