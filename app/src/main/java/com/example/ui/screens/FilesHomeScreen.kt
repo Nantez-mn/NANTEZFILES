@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -136,6 +137,7 @@ fun FilesHomeScreen(
     onMoveSafe: (ManagedFile) -> Unit,
     onExportDownloads: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
+    onShareFiles: (List<ManagedFile>) -> Unit = { list -> list.firstOrNull()?.let(onShareFile) },
     onOpenExternal: (ManagedFile) -> Unit,
     onDeleteFile: (ManagedFile) -> Unit,
     onCreateQuickDoc: (String, String) -> Unit,
@@ -289,6 +291,9 @@ fun FilesHomeScreen(
                                     IconButton(onClick = { onSelectAll(uiState.files) }) {
                                         Icon(Icons.Rounded.SelectAll, "Select all")
                                     }
+                                    IconButton(onClick = { onShareFiles(selectedSearchFiles) }) {
+                                        Icon(Icons.Rounded.Share, "Share selected files")
+                                    }
                                     IconButton(onClick = { onBatchCopyTo(selectedSearchFiles) }) {
                                         Icon(Icons.Rounded.ContentCopy, "Copy to folder")
                                     }
@@ -359,11 +364,11 @@ fun FilesHomeScreen(
                         }
                     }
                 } else {
-                    // Quick Action Chip (only New Doc kept on top)
+                    // Quick Action Chip (centered New Doc on top)
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AssistChip(

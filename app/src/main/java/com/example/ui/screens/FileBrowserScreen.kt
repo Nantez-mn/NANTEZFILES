@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TableChart
@@ -119,6 +120,8 @@ import com.example.model.SortOption
 import com.example.ui.FilesUiState
 import com.example.ui.FilesViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.example.ui.components.DeleteConfirmDialog
@@ -164,6 +167,7 @@ fun FileBrowserScreen(
     onMoveSafe: (ManagedFile) -> Unit,
     onExportDownloads: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
+    onShareFiles: (List<ManagedFile>) -> Unit = { list -> if (list.isNotEmpty()) onShareFile(list.first()) },
     onOpenExternal: (ManagedFile) -> Unit,
     onDeleteFiles: (List<ManagedFile>) -> Unit,
     activeAudioId: String? = null,
@@ -181,7 +185,8 @@ fun FileBrowserScreen(
     onEditImage: (ManagedFile) -> Unit = {},
     onTogglePin: (ManagedFile) -> Unit = {},
     initialRelDir: String? = null,
-    onConsumeInitialRelDir: () -> Unit = {}
+    onConsumeInitialRelDir: () -> Unit = {},
+    latestConversionTimestamp: Long = 0L
 ) {
     val scopeKeyTag = scope.toString()
     var currentRelDir by rememberSaveable(scopeKeyTag) { mutableStateOf("") }
@@ -210,6 +215,15 @@ fun FileBrowserScreen(
     val isDocumentCategoryScreen = scope is BrowserScope.Category && scope.category == FileCategory.DOCUMENTS
     var selectedDocType by rememberSaveable(scopeKeyTag) { mutableStateOf(DocumentTypeFilter.ALL.label) }
     var selectedFolderCategory by rememberSaveable(scopeKeyTag) { mutableStateOf("All") }
+    var lastSeenConversionTs by rememberSaveable(scopeKeyTag) { mutableStateOf(latestConversionTimestamp) }
+    LaunchedEffect(latestConversionTimestamp, isDocumentCategoryScreen) {
+        if (isDocumentCategoryScreen && latestConversionTimestamp > 0L && latestConversionTimestamp != lastSeenConversionTs) {
+            lastSeenConversionTs = latestConversionTimestamp
+            selectedDocType = DocumentTypeFilter.ALL.label
+            selectedFolderCategory = "All"
+            browserQuery = ""
+        }
+    }
     var audioSectionTab by rememberSaveable(scopeKeyTag) { mutableIntStateOf(0) } // 0 = All Tracks, 1 = Playlists
     var openedPlaylistId by rememberSaveable(scopeKeyTag) { mutableStateOf<String?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -479,6 +493,12 @@ fun FileBrowserScreen(
                             }) {
                                 Icon(Icons.Rounded.PictureAsPdf, "Combine images to PDF")
                             }
+                        }
+                        IconButton(
+                            onClick = { onShareFiles(selectedFiles.toList()) },
+                            modifier = Modifier.testTag("batch_share_button")
+                        ) {
+                            Icon(Icons.Rounded.Share, "Share selected files")
                         }
                         IconButton(onClick = {
                             val items = selectedFiles.toList()
@@ -1721,6 +1741,16 @@ private fun FastScrollEdgeBar(
     var activityTick by remember { mutableIntStateOf(0) }
     val coroutineScope = rememberCoroutineScope()
 
+    val pendingScrollIndex = remember(listState) { MutableStateFlow<Int?>(null) }
+
+    LaunchedEffect(listState) {
+        pendingScrollIndex.collectLatest { idx ->
+            if (idx != null) {
+                listState.scrollToItem(idx, 0)
+            }
+        }
+    }
+
     LaunchedEffect(listState.isScrollInProgress, isDragging, activityTick) {
         if (listState.isScrollInProgress || isDragging) {
             isVisible = true
@@ -1755,9 +1785,7 @@ private fun FastScrollEdgeBar(
                 val targetIndex = (frac * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
                 if (targetIndex != lastJumpIndex) {
                     lastJumpIndex = targetIndex
-                    coroutineScope.launch {
-                        listState.scrollToItem(targetIndex, 0)
-                    }
+                    pendingScrollIndex.value = targetIndex
                 }
             }
 

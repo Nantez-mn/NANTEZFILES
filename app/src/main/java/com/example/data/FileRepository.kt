@@ -1367,11 +1367,13 @@ class FileRepository(
         notes: String
     ): ManagedFile = withContext(Dispatchers.IO) {
         val root = getPrimaryStorageRoot()
+        val normalizedFile = File(normalizeStoragePath(outputFile.absolutePath, root.absolutePath))
+        val effectiveFile = if (normalizedFile.exists()) normalizedFile else outputFile
         val now = System.currentTimeMillis()
-        runCatching { outputFile.setLastModified(now) }
+        runCatching { effectiveFile.setLastModified(now) }
         val entity = buildEntityFromFile(
-            file = outputFile,
-            root = if (outputFile.absolutePath.startsWith(root.absolutePath)) root else vaultRoot,
+            file = effectiveFile,
+            root = if (effectiveFile.absolutePath.startsWith(root.absolutePath)) root else vaultRoot,
             origin = if (StoragePermissions.hasAllFilesAccess(context)) FileOrigin.EXTERNAL_STORAGE else FileOrigin.APP_VAULT,
             isSafe = false,
             isStarred = false,
@@ -1381,7 +1383,7 @@ class FileRepository(
         )
         cachedFileDao.upsert(entity)
         runCatching {
-            MediaScannerConnection.scanFile(context, arrayOf(outputFile.absolutePath), null, null)
+            MediaScannerConnection.scanFile(context, arrayOf(effectiveFile.absolutePath), null, null)
         }
         conversionHistoryDao.insertRecord(
             ConversionRecordEntity(
@@ -1420,7 +1422,9 @@ class FileRepository(
         val now = System.currentTimeMillis()
         val entities = ArrayList<CachedFileEntity>(valid.size)
         val paths = ArrayList<String>(valid.size)
-        for (f in valid) {
+        for (rawFile in valid) {
+            val normalized = File(normalizeStoragePath(rawFile.absolutePath, root.absolutePath))
+            val f = if (normalized.exists()) normalized else rawFile
             runCatching { f.setLastModified(now) }
             entities.add(
                 buildEntityFromFile(
@@ -2028,8 +2032,9 @@ class FileRepository(
         val diskMod = file.lastModified()
         val finalMod = overrideLastModified?.let { maxOf(diskMod, it) } ?: diskMod
 
+        val normalizedId = normalizeStoragePath(file.absolutePath, root.absolutePath)
         return CachedFileEntity(
-            id = file.absolutePath,
+            id = normalizedId,
             name = file.name,
             extension = ext,
             mimeType = mime,

@@ -20,7 +20,20 @@ data class PdfTextAnnotation(
     val xFraction: Float,
     val yFraction: Float,
     val colorArgb: Int = Color.parseColor("#6535CA"),
-    val fontSizeSp: Float = 15f
+    val fontSizeSp: Float = 15f,
+    val fontFamily: String = "Sans"
+)
+
+data class InlineTextSpan(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean? = null,
+    val italic: Boolean? = null,
+    val underline: Boolean? = null,
+    val strikethrough: Boolean? = null,
+    val highlightHex: String? = null,
+    val textColorHex: String? = null,
+    val fontSizeSp: Float? = null
 )
 
 data class PdfInkStroke(
@@ -54,7 +67,8 @@ sealed interface EditableWordBlock {
         val textColorHex: String? = null,
         val alignment: String = "LEFT",
         val lineSpacing: Float = 1.25f,
-        val indentLevel: Int = 0
+        val indentLevel: Int = 0,
+        val spans: List<InlineTextSpan> = emptyList()
     ) : EditableWordBlock
 
     data class Paragraph(
@@ -72,7 +86,8 @@ sealed interface EditableWordBlock {
         val alignment: String = "LEFT",
         val bulletStyle: String = "•",
         val lineSpacing: Float = 1.42f,
-        val indentLevel: Int = 0
+        val indentLevel: Int = 0,
+        val spans: List<InlineTextSpan> = emptyList()
     ) : EditableWordBlock
 
     data class Table(
@@ -113,22 +128,22 @@ object DocumentEditorEngine {
                         b.isBullet && !isStandardBullet -> "$indent${b.bulletStyle} "
                         else -> indent
                     }
+                    val runs = buildDocxRunsForText(
+                        prefix = prefix,
+                        text = b.text,
+                        baseBold = b.bold,
+                        baseItalic = b.italic,
+                        baseUnderline = b.underline,
+                        baseStrike = b.strikethrough,
+                        baseFont = b.fontFamily,
+                        baseSize = b.fontSizeSp,
+                        baseHighlight = b.highlightHex,
+                        baseColor = b.textColorHex,
+                        spans = b.spans
+                    )
                     out.add(
                         DocxBlock.Paragraph(
-                            runs = listOf(
-                                DocxRun(
-                                    text = prefix + b.text,
-                                    bold = b.bold,
-                                    italic = b.italic,
-                                    underline = b.underline,
-                                    isCode = b.fontFamily.equals("Courier New", ignoreCase = true),
-                                    fontFamily = b.fontFamily,
-                                    fontSizeSp = b.fontSizeSp,
-                                    strikethrough = b.strikethrough,
-                                    highlightHex = b.highlightHex,
-                                    textColorHex = b.textColorHex
-                                )
-                            ),
+                            runs = runs,
                             isBullet = isStandardBullet,
                             alignment = b.alignment
                         )
@@ -174,8 +189,35 @@ object DocumentEditorEngine {
                     val allStrike = b.runs.isNotEmpty() && b.runs.all { it.strikethrough }
                     val firstFont = b.runs.firstOrNull()?.fontFamily ?: "Calibri"
                     val firstSize = b.runs.firstOrNull()?.fontSizeSp ?: 15f
-                    val firstHighlight = b.runs.firstOrNull { !it.highlightHex.isNullOrBlank() }?.highlightHex
-                    val firstColor = b.runs.firstOrNull { !it.textColorHex.isNullOrBlank() }?.textColorHex
+                    val firstHighlight = if (b.runs.size <= 1) b.runs.firstOrNull()?.highlightHex else null
+                    val firstColor = if (b.runs.size <= 1) b.runs.firstOrNull()?.textColorHex else null
+                    val reconstructedSpans = if (b.runs.size > 1) {
+                        var cursor = 0
+                        b.runs.mapNotNull { r ->
+                            val start = cursor
+                            val end = cursor + r.text.length
+                            cursor = end
+                            if (end <= start) return@mapNotNull null
+                            val hasDiff = (r.bold != allBold) ||
+                                (r.italic != allItalic) ||
+                                (r.underline != allUnderline) ||
+                                (r.strikethrough != allStrike) ||
+                                (!r.highlightHex.isNullOrBlank()) ||
+                                (!r.textColorHex.isNullOrBlank()) ||
+                                (r.fontSizeSp != firstSize)
+                            if (!hasDiff) null else InlineTextSpan(
+                                start = start,
+                                end = end,
+                                bold = if (r.bold != allBold) r.bold else null,
+                                italic = if (r.italic != allItalic) r.italic else null,
+                                underline = if (r.underline != allUnderline) r.underline else null,
+                                strikethrough = if (r.strikethrough != allStrike) r.strikethrough else null,
+                                highlightHex = r.highlightHex,
+                                textColorHex = r.textColorHex,
+                                fontSizeSp = if (r.fontSizeSp != firstSize) r.fontSizeSp else null
+                            )
+                        }
+                    } else emptyList()
                     out.add(
                         EditableWordBlock.Paragraph(
                             uid = nextId++,
@@ -189,7 +231,8 @@ object DocumentEditorEngine {
                             strikethrough = allStrike,
                             highlightHex = firstHighlight,
                             textColorHex = firstColor,
-                            alignment = b.alignment
+                            alignment = b.alignment,
+                            spans = reconstructedSpans
                         )
                     )
                 }
@@ -331,19 +374,36 @@ object DocumentEditorEngine {
                 }
             }
 
-            // 3. Draw text annotations
-            editablePage.annotations.forEach { note ->
+            // 3. Draw text annotations (honoring font family & vertical reflow so text never collides)
+            val sortedNotes = editablePage.annotations.sortedBy { it.yFraction }
+            val occupiedRects = mutableListOf<RectF>()
+            sortedNotes.forEach { note ->
+                if (note.text.isEmpty()) return@forEach
+                val baseTypeface = when (note.fontFamily.lowercase()) {
+                    "serif" -> Typeface.SERIF
+                    "mono", "monospace" -> Typeface.MONOSPACE
+                    else -> Typeface.SANS_SERIF
+                }
                 val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = note.colorArgb
                     textSize = note.fontSizeSp
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    typeface = Typeface.create(baseTypeface, Typeface.NORMAL)
                 }
                 val x = (note.xFraction * pageWidth).coerceIn(16f, pageWidth - 120f)
-                val y = (note.yFraction * pageHeight).coerceIn(16f, pageHeight - 40f)
+                var y = (note.yFraction * pageHeight).coerceIn(16f, pageHeight - 40f)
                 val maxW = (pageWidth - x - 16f).toInt().coerceAtLeast(80)
                 val layout = StaticLayout.Builder.obtain(note.text, 0, note.text.length, textPaint, maxW)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .build()
+                val noteH = layout.height.toFloat().coerceAtLeast(note.fontSizeSp * 1.2f)
+                val noteRight = x + maxW
+                for (prev in occupiedRects) {
+                    val horizOverlap = x < prev.right && noteRight > prev.left
+                    if (horizOverlap && y < prev.bottom + 4f && y + noteH > prev.top) {
+                        y = (prev.bottom + 6f).coerceAtMost(pageHeight - noteH - 12f)
+                    }
+                }
+                occupiedRects.add(RectF(x, y, noteRight, y + noteH))
                 canvas.save()
                 canvas.translate(x, y)
                 layout.draw(canvas)
@@ -355,6 +415,106 @@ object DocumentEditorEngine {
 
         outputFile.outputStream().use { pdfDocument.writeTo(it) }
         pdfDocument.close()
+    }
+
+    private fun buildDocxRunsForText(
+        prefix: String,
+        text: String,
+        baseBold: Boolean,
+        baseItalic: Boolean,
+        baseUnderline: Boolean,
+        baseStrike: Boolean,
+        baseFont: String,
+        baseSize: Float,
+        baseHighlight: String?,
+        baseColor: String?,
+        spans: List<InlineTextSpan>
+    ): List<DocxRun> {
+        val isCode = baseFont.equals("Courier New", ignoreCase = true)
+        if (spans.isEmpty() || text.isEmpty()) {
+            return listOf(
+                DocxRun(
+                    text = prefix + text,
+                    bold = baseBold,
+                    italic = baseItalic,
+                    underline = baseUnderline,
+                    isCode = isCode,
+                    fontFamily = baseFont,
+                    fontSizeSp = baseSize,
+                    strikethrough = baseStrike,
+                    highlightHex = baseHighlight,
+                    textColorHex = baseColor
+                )
+            )
+        }
+        val len = text.length
+        val cuts = sortedSetOf(0, len)
+        for (sp in spans) {
+            val s = sp.start.coerceIn(0, len)
+            val e = sp.end.coerceIn(0, len)
+            if (e > s) {
+                cuts.add(s)
+                cuts.add(e)
+            }
+        }
+        val points = cuts.toList()
+        val runs = ArrayList<DocxRun>(points.size)
+        if (prefix.isNotEmpty()) {
+            runs.add(
+                DocxRun(
+                    text = prefix,
+                    bold = baseBold,
+                    italic = baseItalic,
+                    underline = baseUnderline,
+                    isCode = isCode,
+                    fontFamily = baseFont,
+                    fontSizeSp = baseSize,
+                    strikethrough = baseStrike,
+                    highlightHex = baseHighlight,
+                    textColorHex = baseColor
+                )
+            )
+        }
+        for (i in 0 until points.lastIndex) {
+            val s = points[i]
+            val e = points[i + 1]
+            if (e <= s) continue
+            var b = baseBold
+            var ital = baseItalic
+            var ul = baseUnderline
+            var st = baseStrike
+            var hl = baseHighlight
+            var col = baseColor
+            var sz = baseSize
+            for (sp in spans) {
+                if (sp.start <= s && sp.end >= e) {
+                    sp.bold?.let { b = it }
+                    sp.italic?.let { ital = it }
+                    sp.underline?.let { ul = it }
+                    sp.strikethrough?.let { st = it }
+                    sp.highlightHex?.let { hl = if (it.isEmpty()) null else it }
+                    sp.textColorHex?.let { col = if (it.isEmpty()) null else it }
+                    sp.fontSizeSp?.let { sz = it }
+                }
+            }
+            runs.add(
+                DocxRun(
+                    text = text.substring(s, e),
+                    bold = b,
+                    italic = ital,
+                    underline = ul,
+                    isCode = isCode,
+                    fontFamily = baseFont,
+                    fontSizeSp = sz,
+                    strikethrough = st,
+                    highlightHex = hl,
+                    textColorHex = col
+                )
+            )
+        }
+        return runs.ifEmpty {
+            listOf(DocxRun(text = prefix + text, bold = baseBold, italic = baseItalic, underline = baseUnderline, fontFamily = baseFont, fontSizeSp = baseSize))
+        }
     }
 
     fun saveSpreadsheet(rows: List<List<String>>, outputFile: File) {

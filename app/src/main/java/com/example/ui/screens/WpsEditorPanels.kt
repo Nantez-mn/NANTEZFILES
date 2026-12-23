@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,11 +68,16 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -99,7 +105,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,6 +129,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.converter.DocxBlock
 import com.example.converter.EditableWordBlock
+import com.example.converter.InlineTextSpan
 import com.example.converter.LatexEngine
 import com.example.converter.OoxmlBuilders
 import com.example.converter.SpreadsheetFormulaEngine
@@ -249,7 +263,27 @@ fun WordBlockEditorBody(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var activeUid by remember(blocks.size) { mutableStateOf(blocks.firstOrNull()?.uid) }
+    val listState = rememberLazyListState()
+    // Keep activeUid stable even when blocks are added/removed (fixing Enter-on-bullet jumping back to block 0!)
+    var activeUid by remember { mutableStateOf(blocks.firstOrNull()?.uid) }
+    var pendingFocusUid by remember { mutableStateOf<Long?>(null) }
+    val focusRequesters = remember { mutableStateMapOf<Long, FocusRequester>() }
+    val textValues = remember { mutableStateMapOf<Long, TextFieldValue>() }
+    LaunchedEffect(blocks.size) {
+        if (activeUid == null || blocks.none { it.uid == activeUid }) {
+            activeUid = blocks.firstOrNull()?.uid
+        }
+    }
+    LaunchedEffect(pendingFocusUid, blocks.size) {
+        val targetUid = pendingFocusUid ?: return@LaunchedEffect
+        val targetIdx = blocks.indexOfFirst { it.uid == targetUid }
+        if (targetIdx >= 0) {
+            runCatching { listState.animateScrollToItem(targetIdx) }
+            delay(32L)
+            runCatching { focusRequesters[targetUid]?.requestFocus() }
+            pendingFocusUid = null
+        }
+    }
     var paperMode by remember { mutableStateOf(true) }
     var showFontMenu by remember { mutableStateOf(false) }
     var showSizeDialog by remember { mutableStateOf(false) }
@@ -262,6 +296,35 @@ fun WordBlockEditorBody(
 
     val undoStack = remember { androidx.compose.runtime.mutableStateListOf<List<EditableWordBlock>>() }
     val redoStack = remember { androidx.compose.runtime.mutableStateListOf<List<EditableWordBlock>>() }
+
+    fun safeTextValueFor(uid: Long, text: String): TextFieldValue {
+        val existing = textValues[uid]
+        return if (existing != null && existing.text == text) {
+            val s = existing.selection.start.coerceIn(0, text.length)
+            val e = existing.selection.end.coerceIn(0, text.length)
+            if (s == existing.selection.start && e == existing.selection.end) existing
+            else existing.copy(selection = TextRange(s, e))
+        } else {
+            val sel = existing?.selection?.let {
+                TextRange(it.start.coerceIn(0, text.length), it.end.coerceIn(0, text.length))
+            } ?: TextRange(text.length)
+            TextFieldValue(text = text, selection = sel)
+        }
+    }
+
+    fun updateActiveBlockSafe(transform: (EditableWordBlock) -> EditableWordBlock) {
+        val idx = blocks.indexOfFirst { it.uid == activeUid }
+        if (idx !in blocks.indices) return
+        blocks[idx] = transform(blocks[idx])
+    }
+
+    fun selectedRangeOnActive(textLen: Int): TextRange? {
+        val uid = activeUid ?: return null
+        val sel = textValues[uid]?.selection ?: return null
+        val min = sel.min.coerceIn(0, textLen)
+        val max = sel.max.coerceIn(0, textLen)
+        return if (max > min) TextRange(min, max) else null
+    }
 
     fun pushUndoSnapshot() {
         val snap = blocks.toList()
@@ -376,52 +439,70 @@ fun WordBlockEditorBody(
     fun updateActiveFontSize(newSize: Float) {
         val clamped = ((newSize * 10f).roundToInt() / 10f).coerceIn(6f, 120f)
         pushUndoSnapshot()
-        when (activeBlock) {
-            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
-            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(fontSizeSp = clamped)
-            else -> Unit
+        updateActiveBlockSafe { block ->
+            val len = when (block) {
+                is EditableWordBlock.Paragraph -> block.text.length
+                is EditableWordBlock.Heading -> block.text.length
+                else -> 0
+            }
+            val sel = selectedRangeOnActive(len)
+            when (block) {
+                is EditableWordBlock.Paragraph -> if (sel != null) {
+                    block.copy(spans = upsertInlineSpan(block.spans, sel.min, sel.max, len) { it.copy(fontSizeSp = clamped) })
+                } else block.copy(fontSizeSp = clamped)
+                is EditableWordBlock.Heading -> if (sel != null) {
+                    block.copy(spans = upsertInlineSpan(block.spans, sel.min, sel.max, len) { it.copy(fontSizeSp = clamped) })
+                } else block.copy(fontSizeSp = clamped)
+                else -> block
+            }
         }
     }
 
     fun updateActiveHeadingLevel(level: Int) {
         // level 0 = Normal paragraph, 1..3 = Heading 1..3
-        when {
-            level == 0 && activeBlock is EditableWordBlock.Heading -> {
-                blocks[activeIdx] = EditableWordBlock.Paragraph(
-                    uid = activeBlock.uid,
-                    text = activeBlock.text,
-                    bold = false,
-                    italic = activeBlock.italic,
-                    underline = activeBlock.underline,
-                    strikethrough = activeBlock.strikethrough,
-                    fontFamily = activeBlock.fontFamily,
-                    fontSizeSp = 15f,
-                    highlightHex = activeBlock.highlightHex,
-                    textColorHex = activeBlock.textColorHex,
-                    alignment = activeBlock.alignment
-                )
-            }
-            level in 1..3 && activeBlock is EditableWordBlock.Paragraph -> {
-                blocks[activeIdx] = EditableWordBlock.Heading(
-                    uid = activeBlock.uid,
-                    level = level,
-                    text = activeBlock.text,
-                    fontFamily = activeBlock.fontFamily,
-                    fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f },
-                    bold = true,
-                    italic = activeBlock.italic,
-                    underline = activeBlock.underline,
-                    strikethrough = activeBlock.strikethrough,
-                    highlightHex = activeBlock.highlightHex,
-                    textColorHex = activeBlock.textColorHex,
-                    alignment = activeBlock.alignment
-                )
-            }
-            level in 1..3 && activeBlock is EditableWordBlock.Heading -> {
-                blocks[activeIdx] = activeBlock.copy(
-                    level = level,
-                    fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f }
-                )
+        pushUndoSnapshot()
+        updateActiveBlockSafe { block ->
+            when {
+                level == 0 && block is EditableWordBlock.Heading -> {
+                    EditableWordBlock.Paragraph(
+                        uid = block.uid,
+                        text = block.text,
+                        bold = false,
+                        italic = block.italic,
+                        underline = block.underline,
+                        strikethrough = block.strikethrough,
+                        fontFamily = block.fontFamily,
+                        fontSizeSp = 15f,
+                        highlightHex = block.highlightHex,
+                        textColorHex = block.textColorHex,
+                        alignment = block.alignment,
+                        spans = block.spans
+                    )
+                }
+                level in 1..3 && block is EditableWordBlock.Paragraph -> {
+                    EditableWordBlock.Heading(
+                        uid = block.uid,
+                        level = level,
+                        text = block.text,
+                        fontFamily = block.fontFamily,
+                        fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f },
+                        bold = true,
+                        italic = block.italic,
+                        underline = block.underline,
+                        strikethrough = block.strikethrough,
+                        highlightHex = block.highlightHex,
+                        textColorHex = block.textColorHex,
+                        alignment = block.alignment,
+                        spans = block.spans
+                    )
+                }
+                level in 1..3 && block is EditableWordBlock.Heading -> {
+                    block.copy(
+                        level = level,
+                        fontSizeSp = when (level) { 1 -> 24f; 2 -> 19f; else -> 16f }
+                    )
+                }
+                else -> block
             }
         }
     }
@@ -505,10 +586,12 @@ fun WordBlockEditorBody(
                                         } else null,
                                         onClick = {
                                             showFontMenu = false
-                                            when (activeBlock) {
-                                                is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
-                                                is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(fontFamily = fontOpt)
-                                                else -> Unit
+                                            updateActiveBlockSafe { b ->
+                                                when (b) {
+                                                    is EditableWordBlock.Paragraph -> b.copy(fontFamily = fontOpt)
+                                                    is EditableWordBlock.Heading -> b.copy(fontFamily = fontOpt)
+                                                    else -> b
+                                                }
                                             }
                                         }
                                     )
@@ -563,61 +646,121 @@ fun WordBlockEditorBody(
                             }
                         }
                     }
-                    // Bold
+                    // Bold (selection-scoped when text is highlighted!)
                     item {
                         FilterChip(
                             selected = currentBold,
                             enabled = isEditableText,
                             onClick = {
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(bold = !activeBlock.bold)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(bold = !activeBlock.bold)
-                                    else -> Unit
+                                pushUndoSnapshot()
+                                updateActiveBlockSafe { b ->
+                                    val len = when (b) {
+                                        is EditableWordBlock.Paragraph -> b.text.length
+                                        is EditableWordBlock.Heading -> b.text.length
+                                        else -> 0
+                                    }
+                                    val sel = selectedRangeOnActive(len)
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.bold) { it.bold }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(bold = !curOn) })
+                                        } else b.copy(bold = !b.bold)
+                                        is EditableWordBlock.Heading -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.bold) { it.bold }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(bold = !curOn) })
+                                        } else b.copy(bold = !b.bold)
+                                        else -> b
+                                    }
                                 }
                             },
                             label = { Text("B", fontWeight = FontWeight.ExtraBold) }
                         )
                     }
-                    // Italic
+                    // Italic (selection-scoped when text is highlighted!)
                     item {
                         FilterChip(
                             selected = currentItalic,
                             enabled = isEditableText,
                             onClick = {
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(italic = !activeBlock.italic)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(italic = !activeBlock.italic)
-                                    else -> Unit
+                                pushUndoSnapshot()
+                                updateActiveBlockSafe { b ->
+                                    val len = when (b) {
+                                        is EditableWordBlock.Paragraph -> b.text.length
+                                        is EditableWordBlock.Heading -> b.text.length
+                                        else -> 0
+                                    }
+                                    val sel = selectedRangeOnActive(len)
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.italic) { it.italic }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(italic = !curOn) })
+                                        } else b.copy(italic = !b.italic)
+                                        is EditableWordBlock.Heading -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.italic) { it.italic }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(italic = !curOn) })
+                                        } else b.copy(italic = !b.italic)
+                                        else -> b
+                                    }
                                 }
                             },
                             label = { Text("I", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Bold) }
                         )
                     }
-                    // Underline
+                    // Underline (selection-scoped when text is highlighted!)
                     item {
                         FilterChip(
                             selected = currentUnderline,
                             enabled = isEditableText,
                             onClick = {
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(underline = !activeBlock.underline)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(underline = !activeBlock.underline)
-                                    else -> Unit
+                                pushUndoSnapshot()
+                                updateActiveBlockSafe { b ->
+                                    val len = when (b) {
+                                        is EditableWordBlock.Paragraph -> b.text.length
+                                        is EditableWordBlock.Heading -> b.text.length
+                                        else -> 0
+                                    }
+                                    val sel = selectedRangeOnActive(len)
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.underline) { it.underline }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(underline = !curOn) })
+                                        } else b.copy(underline = !b.underline)
+                                        is EditableWordBlock.Heading -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.underline) { it.underline }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(underline = !curOn) })
+                                        } else b.copy(underline = !b.underline)
+                                        else -> b
+                                    }
                                 }
                             },
                             label = { Text("U", textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Bold) }
                         )
                     }
-                    // Strikethrough
+                    // Strikethrough (selection-scoped when text is highlighted!)
                     item {
                         FilterChip(
                             selected = currentStrike,
                             enabled = isEditableText,
                             onClick = {
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(strikethrough = !activeBlock.strikethrough)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(strikethrough = !activeBlock.strikethrough)
-                                    else -> Unit
+                                pushUndoSnapshot()
+                                updateActiveBlockSafe { b ->
+                                    val len = when (b) {
+                                        is EditableWordBlock.Paragraph -> b.text.length
+                                        is EditableWordBlock.Heading -> b.text.length
+                                        else -> 0
+                                    }
+                                    val sel = selectedRangeOnActive(len)
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.strikethrough) { it.strikethrough }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(strikethrough = !curOn) })
+                                        } else b.copy(strikethrough = !b.strikethrough)
+                                        is EditableWordBlock.Heading -> if (sel != null) {
+                                            val curOn = effectiveSpanBool(b.spans, sel.min, sel.max, b.strikethrough) { it.strikethrough }
+                                            b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(strikethrough = !curOn) })
+                                        } else b.copy(strikethrough = !b.strikethrough)
+                                        else -> b
+                                    }
                                 }
                             },
                             label = { Icon(Icons.Rounded.FormatStrikethrough, "Strikethrough", modifier = Modifier.size(16.dp)) }
@@ -666,15 +809,18 @@ fun WordBlockEditorBody(
                         AssistChip(
                             enabled = isEditableText,
                             onClick = {
-                                val nextAlign = when (currentAlign.uppercase()) {
+                                when (currentAlign.uppercase()) {
                                     "LEFT" -> "CENTER"
                                     "CENTER" -> "RIGHT"
                                     else -> "LEFT"
-                                }
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(alignment = nextAlign)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(alignment = nextAlign)
-                                    else -> Unit
+                                }.let { nextAlign ->
+                                    updateActiveBlockSafe { b ->
+                                        when (b) {
+                                            is EditableWordBlock.Paragraph -> b.copy(alignment = nextAlign)
+                                            is EditableWordBlock.Heading -> b.copy(alignment = nextAlign)
+                                            else -> b
+                                        }
+                                    }
                                 }
                             },
                             label = {
@@ -699,12 +845,14 @@ fun WordBlockEditorBody(
                                     selected = isBullet,
                                     enabled = activeBlock is EditableWordBlock.Paragraph,
                                     onClick = {
-                                        if (activeBlock is EditableWordBlock.Paragraph) {
-                                            pushUndoSnapshot()
-                                            blocks[activeIdx] = activeBlock.copy(
-                                                isBullet = !activeBlock.isBullet,
-                                                bulletStyle = activeBlock.bulletStyle.ifBlank { "•" }
-                                            )
+                                        pushUndoSnapshot()
+                                        updateActiveBlockSafe { b ->
+                                            if (b is EditableWordBlock.Paragraph) {
+                                                b.copy(
+                                                    isBullet = !b.isBullet,
+                                                    bulletStyle = b.bulletStyle.ifBlank { "•" }
+                                                )
+                                            } else b
                                         }
                                     },
                                     label = {
@@ -730,9 +878,9 @@ fun WordBlockEditorBody(
                                         } else null,
                                         onClick = {
                                             showBulletMenu = false
-                                            if (activeBlock is EditableWordBlock.Paragraph) {
-                                                pushUndoSnapshot()
-                                                blocks[activeIdx] = activeBlock.copy(isBullet = true, bulletStyle = marker)
+                                            pushUndoSnapshot()
+                                            updateActiveBlockSafe { b ->
+                                                if (b is EditableWordBlock.Paragraph) b.copy(isBullet = true, bulletStyle = marker) else b
                                             }
                                         }
                                     )
@@ -746,10 +894,12 @@ fun WordBlockEditorBody(
                             enabled = isEditableText,
                             onClick = {
                                 pushUndoSnapshot()
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel - 1).coerceAtLeast(0))
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel - 1).coerceAtLeast(0))
-                                    else -> Unit
+                                updateActiveBlockSafe { b ->
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> b.copy(indentLevel = (b.indentLevel - 1).coerceAtLeast(0))
+                                        is EditableWordBlock.Heading -> b.copy(indentLevel = (b.indentLevel - 1).coerceAtLeast(0))
+                                        else -> b
+                                    }
                                 }
                             }
                         ) {
@@ -761,10 +911,12 @@ fun WordBlockEditorBody(
                             enabled = isEditableText,
                             onClick = {
                                 pushUndoSnapshot()
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel + 1).coerceAtMost(4))
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(indentLevel = (activeBlock.indentLevel + 1).coerceAtMost(4))
-                                    else -> Unit
+                                updateActiveBlockSafe { b ->
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> b.copy(indentLevel = (b.indentLevel + 1).coerceAtMost(4))
+                                        is EditableWordBlock.Heading -> b.copy(indentLevel = (b.indentLevel + 1).coerceAtMost(4))
+                                        else -> b
+                                    }
                                 }
                             }
                         ) {
@@ -783,17 +935,19 @@ fun WordBlockEditorBody(
                                     currentLineSpacing < 1.8f -> 2.0f
                                     else -> 1.0f
                                 }
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(lineSpacing = nextSpacing)
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(lineSpacing = nextSpacing)
-                                    else -> Unit
+                                updateActiveBlockSafe { b ->
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> b.copy(lineSpacing = nextSpacing)
+                                        is EditableWordBlock.Heading -> b.copy(lineSpacing = nextSpacing)
+                                        else -> b
+                                    }
                                 }
                             },
                             leadingIcon = { Icon(Icons.Rounded.FormatLineSpacing, null, modifier = Modifier.size(16.dp)) },
                             label = { Text(formatFontSizeLabel(currentLineSpacing)) }
                         )
                     }
-                    // Case Transform (Aa -> AA -> aa)
+                    // Case Transform (Aa -> AA -> aa) - selection-scoped when text is selected!
                     item {
                         AssistChip(
                             enabled = isEditableText,
@@ -810,33 +964,63 @@ fun WordBlockEditorBody(
                                         }
                                     }
                                 }
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(text = transform(activeBlock.text))
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(text = transform(activeBlock.text))
-                                    else -> Unit
+                                updateActiveBlockSafe { b ->
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> {
+                                            val sel = selectedRangeOnActive(b.text.length)
+                                            val updated = if (sel != null) {
+                                                b.text.substring(0, sel.min) + transform(b.text.substring(sel.min, sel.max)) + b.text.substring(sel.max)
+                                            } else transform(b.text)
+                                            textValues[b.uid] = TextFieldValue(updated, sel ?: TextRange(updated.length))
+                                            b.copy(text = updated)
+                                        }
+                                        is EditableWordBlock.Heading -> {
+                                            val sel = selectedRangeOnActive(b.text.length)
+                                            val updated = if (sel != null) {
+                                                b.text.substring(0, sel.min) + transform(b.text.substring(sel.min, sel.max)) + b.text.substring(sel.max)
+                                            } else transform(b.text)
+                                            textValues[b.uid] = TextFieldValue(updated, sel ?: TextRange(updated.length))
+                                            b.copy(text = updated)
+                                        }
+                                        else -> b
+                                    }
                                 }
                             },
                             label = { Text("Aa", fontWeight = FontWeight.Bold) }
                         )
                     }
-                    // Clear Formatting
+                    // Clear Formatting (selection-scoped when text is selected!)
                     item {
                         IconButton(
                             enabled = isEditableText,
                             onClick = {
                                 pushUndoSnapshot()
-                                when (activeBlock) {
-                                    is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(
-                                        bold = false, italic = false, underline = false, strikethrough = false,
-                                        highlightHex = null, textColorHex = null, fontFamily = "Calibri",
-                                        fontSizeSp = 15f, alignment = "LEFT", lineSpacing = 1.42f, indentLevel = 0
-                                    )
-                                    is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(
-                                        italic = false, underline = false, strikethrough = false,
-                                        highlightHex = null, textColorHex = null, fontFamily = "Calibri",
-                                        fontSizeSp = null, alignment = "LEFT", lineSpacing = 1.25f, indentLevel = 0
-                                    )
-                                    else -> Unit
+                                updateActiveBlockSafe { b ->
+                                    val len = when (b) {
+                                        is EditableWordBlock.Paragraph -> b.text.length
+                                        is EditableWordBlock.Heading -> b.text.length
+                                        else -> 0
+                                    }
+                                    val sel = selectedRangeOnActive(len)
+                                    when (b) {
+                                        is EditableWordBlock.Paragraph -> if (sel != null) {
+                                            b.copy(spans = b.spans.filterNot { it.start < sel.max && it.end > sel.min })
+                                        } else b.copy(
+                                            bold = false, italic = false, underline = false, strikethrough = false,
+                                            highlightHex = null, textColorHex = null, fontFamily = "Calibri",
+                                            fontSizeSp = 15f, alignment = "LEFT", lineSpacing = 1.42f, indentLevel = 0,
+                                            spans = emptyList()
+                                        )
+                                        is EditableWordBlock.Heading -> if (sel != null) {
+                                            b.copy(spans = b.spans.filterNot { it.start < sel.max && it.end > sel.min })
+                                        } else b.copy(
+                                            italic = false, underline = false, strikethrough = false,
+                                            highlightHex = null, textColorHex = null, fontFamily = "Calibri",
+                                            fontSizeSp = null, alignment = "LEFT", lineSpacing = 1.25f, indentLevel = 0,
+                                            spans = emptyList()
+                                        )
+                                        else -> b
+                                    }
                                 }
                             }
                         ) {
@@ -905,10 +1089,23 @@ fun WordBlockEditorBody(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable {
-                                        when (activeBlock) {
-                                            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(highlightHex = hex)
-                                            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(highlightHex = hex)
-                                            else -> Unit
+                                        pushUndoSnapshot()
+                                        updateActiveBlockSafe { b ->
+                                            val len = when (b) {
+                                                is EditableWordBlock.Paragraph -> b.text.length
+                                                is EditableWordBlock.Heading -> b.text.length
+                                                else -> 0
+                                            }
+                                            val sel = selectedRangeOnActive(len)
+                                            when (b) {
+                                                is EditableWordBlock.Paragraph -> if (sel != null) {
+                                                    b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(highlightHex = hex ?: "") })
+                                                } else b.copy(highlightHex = hex)
+                                                is EditableWordBlock.Heading -> if (sel != null) {
+                                                    b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(highlightHex = hex ?: "") })
+                                                } else b.copy(highlightHex = hex)
+                                                else -> b
+                                            }
                                         }
                                     }
                             ) {
@@ -923,7 +1120,7 @@ fun WordBlockEditorBody(
                     }
                 }
 
-                // Inline Text Color Swatch Bar
+                // Inline Text Color Swatch Bar (selection-scoped when text is highlighted!)
                 if (showColorRow && isEditableText) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -945,10 +1142,23 @@ fun WordBlockEditorBody(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .clickable {
-                                        when (activeBlock) {
-                                            is EditableWordBlock.Paragraph -> blocks[activeIdx] = activeBlock.copy(textColorHex = hex)
-                                            is EditableWordBlock.Heading -> blocks[activeIdx] = activeBlock.copy(textColorHex = hex)
-                                            else -> Unit
+                                        pushUndoSnapshot()
+                                        updateActiveBlockSafe { b ->
+                                            val len = when (b) {
+                                                is EditableWordBlock.Paragraph -> b.text.length
+                                                is EditableWordBlock.Heading -> b.text.length
+                                                else -> 0
+                                            }
+                                            val sel = selectedRangeOnActive(len)
+                                            when (b) {
+                                                is EditableWordBlock.Paragraph -> if (sel != null) {
+                                                    b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(textColorHex = hex ?: "") })
+                                                } else b.copy(textColorHex = hex)
+                                                is EditableWordBlock.Heading -> if (sel != null) {
+                                                    b.copy(spans = upsertInlineSpan(b.spans, sel.min, sel.max, len) { it.copy(textColorHex = hex ?: "") })
+                                                } else b.copy(textColorHex = hex)
+                                                else -> b
+                                            }
                                         }
                                     }
                             ) {
@@ -1096,11 +1306,12 @@ fun WordBlockEditorBody(
                 shadowElevation = 1.dp
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(blocks, key = { _, b -> b.uid }) { idx, block ->
+                    itemsIndexed(blocks, key = { _, b -> b.uid }) { _, block ->
                         val isActive = block.uid == activeUid
                         Row(
                             modifier = Modifier
@@ -1136,12 +1347,26 @@ fun WordBlockEditorBody(
                                             block.strikethrough -> TextDecoration.LineThrough
                                             else -> TextDecoration.None
                                         }
+                                        val requester = remember(block.uid) { FocusRequester() }
+                                        focusRequesters[block.uid] = requester
+                                        val fieldValue = safeTextValueFor(block.uid, block.text)
+                                        val spanTransform = remember(block.spans) {
+                                            buildInlineSpanVisualTransformation(block.spans)
+                                        }
                                         BasicTextField(
-                                            value = block.text,
-                                            onValueChange = {
+                                            value = fieldValue,
+                                            onValueChange = { newTfv ->
                                                 activeUid = block.uid
-                                                blocks[idx] = block.copy(text = it)
+                                                textValues[block.uid] = newTfv
+                                                val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                if (curIdx !in blocks.indices) return@BasicTextField
+                                                val curBlock = blocks[curIdx] as? EditableWordBlock.Heading ?: return@BasicTextField
+                                                if (newTfv.text != curBlock.text) {
+                                                    val shifted = shiftInlineSpans(curBlock.spans, curBlock.text, newTfv.text)
+                                                    blocks[curIdx] = curBlock.copy(text = newTfv.text, spans = shifted)
+                                                }
                                             },
+                                            visualTransformation = spanTransform,
                                             textStyle = TextStyle(
                                                 color = hColor,
                                                 fontSize = hSize,
@@ -1154,6 +1379,7 @@ fun WordBlockEditorBody(
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .focusRequester(requester)
                                                 .then(
                                                     if (hBg != null) Modifier.background(hBg, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp)
                                                     else Modifier
@@ -1176,6 +1402,12 @@ fun WordBlockEditorBody(
                                             else -> TextDecoration.None
                                         }
                                         val indentPad = (block.indentLevel * 18).dp
+                                        val requester = remember(block.uid) { FocusRequester() }
+                                        focusRequesters[block.uid] = requester
+                                        val fieldValue = safeTextValueFor(block.uid, block.text)
+                                        val spanTransform = remember(block.spans) {
+                                            buildInlineSpanVisualTransformation(block.spans)
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1195,39 +1427,63 @@ fun WordBlockEditorBody(
                                                 )
                                             }
                                             BasicTextField(
-                                                value = block.text,
-                                                onValueChange = { newVal ->
+                                                value = fieldValue,
+                                                onValueChange = { newTfv ->
                                                     activeUid = block.uid
-                                                    if (block.isBullet && newVal.contains('\n')) {
+                                                    val newVal = newTfv.text
+                                                    val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                    if (curIdx !in blocks.indices) return@BasicTextField
+                                                    val curBlock = blocks[curIdx] as? EditableWordBlock.Paragraph ?: return@BasicTextField
+                                                    if (curBlock.isBullet && newVal.contains('\n')) {
                                                         pushUndoSnapshot()
-                                                        if (block.text.isBlank() && newVal.trim().isEmpty()) {
+                                                        if (curBlock.text.isBlank() && newVal.trim().isEmpty()) {
                                                             // Enter on empty bullet exits list mode (Office behavior)
-                                                            blocks[idx] = block.copy(isBullet = false, text = "")
+                                                            blocks[curIdx] = curBlock.copy(isBullet = false, text = "", spans = emptyList())
+                                                            textValues[curBlock.uid] = TextFieldValue("", TextRange.Zero)
+                                                            pendingFocusUid = curBlock.uid
                                                         } else {
                                                             val parts = newVal.split('\n')
                                                             val head = parts.first()
-                                                            blocks[idx] = block.copy(text = head)
-                                                            var cursorMarker = block.bulletStyle
-                                                            var insertAt = idx + 1
-                                                            var lastUid = block.uid
+                                                            val headSpans = curBlock.spans.mapNotNull { sp ->
+                                                                val s = sp.start.coerceIn(0, head.length)
+                                                                val e = sp.end.coerceIn(0, head.length)
+                                                                if (e > s) sp.copy(start = s, end = e) else null
+                                                            }
+                                                            blocks[curIdx] = curBlock.copy(text = head, spans = headSpans)
+                                                            textValues[curBlock.uid] = TextFieldValue(head, TextRange(head.length))
+                                                            var cursorMarker = curBlock.bulletStyle
+                                                            var insertAt = curIdx + 1
+                                                            var lastUid = curBlock.uid
+                                                            var lastText = ""
                                                             for (pIdx in 1 until parts.size) {
                                                                 cursorMarker = nextBulletMarker(cursorMarker)
                                                                 val newUid = nextUidProvider()
-                                                                val nextPara = block.copy(
+                                                                val lineText = parts[pIdx]
+                                                                val nextPara = curBlock.copy(
                                                                     uid = newUid,
-                                                                    text = parts[pIdx],
-                                                                    bulletStyle = cursorMarker
+                                                                    text = lineText,
+                                                                    bulletStyle = cursorMarker,
+                                                                    spans = emptyList()
                                                                 )
                                                                 blocks.add(insertAt.coerceIn(0, blocks.size), nextPara)
+                                                                textValues[newUid] = TextFieldValue(lineText, TextRange(0))
                                                                 insertAt++
                                                                 lastUid = newUid
+                                                                lastText = lineText
                                                             }
+                                                            textValues[lastUid] = TextFieldValue(lastText, TextRange(0))
                                                             activeUid = lastUid
+                                                            pendingFocusUid = lastUid
                                                         }
                                                     } else {
-                                                        blocks[idx] = block.copy(text = newVal)
+                                                        textValues[block.uid] = newTfv
+                                                        if (newVal != curBlock.text) {
+                                                            val shifted = shiftInlineSpans(curBlock.spans, curBlock.text, newVal)
+                                                            blocks[curIdx] = curBlock.copy(text = newVal, spans = shifted)
+                                                        }
                                                     }
                                                 },
+                                                visualTransformation = spanTransform,
                                                 textStyle = TextStyle(
                                                     color = pColor,
                                                     fontSize = block.fontSizeSp.sp,
@@ -1239,7 +1495,9 @@ fun WordBlockEditorBody(
                                                     textAlign = composeTextAlign(block.alignment)
                                                 ),
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .focusRequester(requester),
                                                 decorationBox = { inner ->
                                                     if (block.text.isEmpty()) {
                                                         Text("Type text here…", color = paperMuted, fontSize = block.fontSizeSp.sp)
@@ -1277,7 +1535,10 @@ fun WordBlockEditorBody(
                                                 value = block.caption,
                                                 onValueChange = { newCap ->
                                                     activeUid = block.uid
-                                                    blocks[idx] = block.copy(caption = newCap)
+                                                    val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                    if (curIdx !in blocks.indices) return@BasicTextField
+                                                    val curBlock = blocks[curIdx] as? EditableWordBlock.ImageBlock ?: return@BasicTextField
+                                                    blocks[curIdx] = curBlock.copy(caption = newCap)
                                                 },
                                                 textStyle = TextStyle(
                                                     color = paperMuted,
@@ -1320,10 +1581,13 @@ fun WordBlockEditorBody(
                                                                 value = cellVal,
                                                                 onValueChange = { newVal ->
                                                                     activeUid = block.uid
-                                                                    val updatedRows = block.rows.mapIndexed { r, rr ->
+                                                                    val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                                    if (curIdx !in blocks.indices) return@BasicTextField
+                                                                    val curBlock = blocks[curIdx] as? EditableWordBlock.Table ?: return@BasicTextField
+                                                                    val updatedRows = curBlock.rows.mapIndexed { r, rr ->
                                                                         if (r == rIdx) rr.mapIndexed { c, cc -> if (c == cIdx) newVal else cc } else rr
                                                                     }
-                                                                    blocks[idx] = block.copy(rows = updatedRows)
+                                                                    blocks[curIdx] = curBlock.copy(rows = updatedRows)
                                                                 },
                                                                 textStyle = TextStyle(
                                                                     color = paperInk,
@@ -1339,11 +1603,17 @@ fun WordBlockEditorBody(
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 TextButton(onClick = {
-                                                    val cols = block.rows.firstOrNull()?.size ?: 2
-                                                    blocks[idx] = block.copy(rows = block.rows + listOf(List(cols) { "" }))
+                                                    val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                    if (curIdx !in blocks.indices) return@TextButton
+                                                    val curBlock = blocks[curIdx] as? EditableWordBlock.Table ?: return@TextButton
+                                                    val cols = curBlock.rows.firstOrNull()?.size ?: 2
+                                                    blocks[curIdx] = curBlock.copy(rows = curBlock.rows + listOf(List(cols) { "" }))
                                                 }) { Text("+ Row") }
                                                 TextButton(onClick = {
-                                                    blocks[idx] = block.copy(rows = block.rows.map { it + "" })
+                                                    val curIdx = blocks.indexOfFirst { it.uid == block.uid }
+                                                    if (curIdx !in blocks.indices) return@TextButton
+                                                    val curBlock = blocks[curIdx] as? EditableWordBlock.Table ?: return@TextButton
+                                                    blocks[curIdx] = curBlock.copy(rows = curBlock.rows.map { it + "" })
                                                 }) { Text("+ Col") }
                                             }
                                         }
@@ -1352,40 +1622,49 @@ fun WordBlockEditorBody(
                             }
 
                             if (isActive) {
+                                val currentIdx = blocks.indexOfFirst { it.uid == block.uid }
                                 Row {
-                                    if (idx > 0) {
+                                    if (currentIdx > 0) {
                                         IconButton(
                                             onClick = {
-                                                val tmp = blocks[idx - 1]
-                                                blocks[idx - 1] = blocks[idx]
-                                                blocks[idx] = tmp
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                                val ci = blocks.indexOfFirst { it.uid == block.uid }
+                                                if (ci > 0 && ci < blocks.size) {
+                                                    val tmp = blocks[ci - 1]
+                                                    blocks[ci - 1] = blocks[ci]
+                                                    blocks[ci] = tmp
+                                                }
+                                            }
                                         ) {
-                                            Icon(Icons.Rounded.ArrowUpward, "Move up", tint = paperMuted, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.ArrowUpward, "Move up", tint = paperMuted, modifier = Modifier.size(18.dp))
                                         }
                                     }
-                                    if (idx < blocks.lastIndex) {
+                                    if (currentIdx in 0 until blocks.lastIndex) {
                                         IconButton(
                                             onClick = {
-                                                val tmp = blocks[idx + 1]
-                                                blocks[idx + 1] = blocks[idx]
-                                                blocks[idx] = tmp
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                                val ci = blocks.indexOfFirst { it.uid == block.uid }
+                                                if (ci in 0 until blocks.lastIndex) {
+                                                    val tmp = blocks[ci + 1]
+                                                    blocks[ci + 1] = blocks[ci]
+                                                    blocks[ci] = tmp
+                                                }
+                                            }
                                         ) {
-                                            Icon(Icons.Rounded.ArrowDownward, "Move down", tint = paperMuted, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.ArrowDownward, "Move down", tint = paperMuted, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                     if (blocks.size > 1) {
                                         IconButton(
                                             onClick = {
-                                                blocks.removeAt(idx)
-                                                activeUid = blocks.getOrNull((idx - 1).coerceAtLeast(0))?.uid
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                                val ci = blocks.indexOfFirst { it.uid == block.uid }
+                                                if (ci in blocks.indices && blocks.size > 1) {
+                                                    blocks.removeAt(ci)
+                                                    textValues.remove(block.uid)
+                                                    focusRequesters.remove(block.uid)
+                                                    activeUid = blocks.getOrNull((ci - 1).coerceAtLeast(0))?.uid
+                                                }
+                                            }
                                         ) {
-                                            Icon(Icons.Rounded.Delete, "Delete block", tint = Color(0xFFD32F2F), modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Delete, "Delete block", tint = Color(0xFFD32F2F), modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -2066,3 +2345,113 @@ private fun columnLetters(index: Int): String {
     }
     return sb.reverse().toString()
 }
+
+private fun effectiveSpanBool(
+    spans: List<InlineTextSpan>,
+    start: Int,
+    end: Int,
+    base: Boolean,
+    selector: (InlineTextSpan) -> Boolean?
+): Boolean {
+    var result = base
+    for (sp in spans) {
+        if (sp.start <= start && sp.end >= end) {
+            selector(sp)?.let { result = it }
+        }
+    }
+    return result
+}
+
+private fun upsertInlineSpan(
+    existing: List<InlineTextSpan>,
+    start: Int,
+    end: Int,
+    textLen: Int,
+    updater: (InlineTextSpan) -> InlineTextSpan
+): List<InlineTextSpan> {
+    val s = start.coerceIn(0, textLen)
+    val e = end.coerceIn(0, textLen)
+    if (e <= s) return existing
+    val base = InlineTextSpan(start = s, end = e)
+    val nextSpan = updater(base)
+    return (existing + nextSpan).takeLast(64)
+}
+
+private fun shiftInlineSpans(
+    spans: List<InlineTextSpan>,
+    oldText: String,
+    newText: String
+): List<InlineTextSpan> {
+    if (spans.isEmpty() || newText.isEmpty()) return emptyList()
+    var prefix = 0
+    val minLen = minOf(oldText.length, newText.length)
+    while (prefix < minLen && oldText[prefix] == newText[prefix]) prefix++
+    var oldSuffix = oldText.length
+    var newSuffix = newText.length
+    while (oldSuffix > prefix && newSuffix > prefix && oldText[oldSuffix - 1] == newText[newSuffix - 1]) {
+        oldSuffix--
+        newSuffix--
+    }
+    val delta = newText.length - oldText.length
+    return spans.mapNotNull { sp ->
+        val ns = when {
+            sp.start <= prefix -> sp.start
+            sp.start >= oldSuffix -> sp.start + delta
+            else -> prefix
+        }.coerceIn(0, newText.length)
+        val ne = when {
+            sp.end <= prefix -> sp.end
+            sp.end >= oldSuffix -> sp.end + delta
+            else -> newSuffix
+        }.coerceIn(0, newText.length)
+        if (ne > ns) sp.copy(start = ns, end = ne) else null
+    }
+}
+
+private fun buildInlineSpanVisualTransformation(
+    spans: List<InlineTextSpan>
+): VisualTransformation {
+    if (spans.isEmpty()) return VisualTransformation.None
+    return VisualTransformation { rawText ->
+        val raw = rawText.text
+        val len = raw.length
+        val builder = AnnotatedString.Builder(raw)
+        for (sp in spans) {
+            val s = sp.start.coerceIn(0, len)
+            val e = sp.end.coerceIn(0, len)
+            if (e <= s) continue
+            val deco = when {
+                sp.underline == true && sp.strikethrough == true ->
+                    TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                sp.underline == true -> TextDecoration.Underline
+                sp.strikethrough == true -> TextDecoration.LineThrough
+                sp.underline == false || sp.strikethrough == false -> TextDecoration.None
+                else -> null
+            }
+            val color = when {
+                sp.textColorHex == "" -> Color.Unspecified
+                sp.textColorHex != null -> parseHexColorOrNull(sp.textColorHex) ?: Color.Unspecified
+                else -> Color.Unspecified
+            }
+            val bg = when {
+                sp.highlightHex == "" -> Color.Transparent
+                sp.highlightHex != null -> parseHexColorOrNull(sp.highlightHex) ?: Color.Unspecified
+                else -> Color.Unspecified
+            }
+            builder.addStyle(
+                SpanStyle(
+                    color = color,
+                    background = bg,
+                    fontWeight = sp.bold?.let { if (it) FontWeight.Bold else FontWeight.Normal },
+                    fontStyle = sp.italic?.let { if (it) FontStyle.Italic else FontStyle.Normal },
+                    textDecoration = deco,
+                    fontSize = sp.fontSizeSp?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified
+                ),
+                start = s,
+                end = e
+            )
+        }
+        TransformedText(builder.toAnnotatedString(), OffsetMapping.Identity)
+    }
+}
+

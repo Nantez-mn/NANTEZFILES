@@ -120,7 +120,7 @@ object FileUtils {
             ext in setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "amr", "wma", "mid", "midi", "3ga") ||
                 mimeType.startsWith("audio/") -> FileCategory.AUDIO
             ext in setOf("zip", "gz", "gzip", "tgz", "tar", "7z", "rar") -> FileCategory.ARCHIVES
-            ext in setOf("pdf", "doc", "docx", "odt", "txt", "md", "markdown", "html", "htm", "csv", "tsv", "json", "xml", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp", "log", "tex", "ltx", "bib", "cls", "sty") ->
+            ext in setOf("pdf", "doc", "docx", "odt", "txt", "md", "markdown", "html", "htm", "csv", "tsv", "json", "xml", "rtf", "xlsx", "xls", "ods", "pptx", "ppt", "odp", "log", "tex", "ltx", "bib", "cls", "sty", "epub", "yaml", "yml", "ini") ->
                 FileCategory.DOCUMENTS
             folderLower.contains("converted") -> FileCategory.ARCHIVES
             folderLower.contains("download") -> FileCategory.DOWNLOADS
@@ -301,6 +301,54 @@ object FileUtils {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(intent, "Share ${file.name}").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    fun shareFiles(context: Context, files: List<ManagedFile>): Result<Unit> = runCatching {
+        if (files.isEmpty()) return@runCatching
+        if (files.size == 1) {
+            shareFile(context, files.first()).getOrThrow()
+            return@runCatching
+        }
+        val uris = ArrayList<Uri>(files.size)
+        val mimeTopTypes = HashSet<String>(4)
+        var firstExactMime: String? = null
+        var allSameExactMime = true
+        for (f in files) {
+            val uri = runCatching { resolveSharableUri(context, f) }.getOrNull() ?: continue
+            uris.add(uri)
+            val m = f.mimeType.takeIf {
+                it.isNotBlank() && it != "*/*" && it != "application/octet-stream"
+            } ?: inferMimeType(f.name)
+            if (firstExactMime == null) {
+                firstExactMime = m
+            } else if (!firstExactMime.equals(m, ignoreCase = true)) {
+                allSameExactMime = false
+            }
+            val top = m.substringBefore('/', "")
+            if (top.isNotBlank()) mimeTopTypes.add(top.lowercase(Locale.ROOT))
+        }
+        require(uris.isNotEmpty()) { "No readable files available to share." }
+        val resolvedMime = when {
+            allSameExactMime && !firstExactMime.isNullOrBlank() -> firstExactMime
+            mimeTopTypes.size == 1 -> "${mimeTopTypes.first()}/*"
+            else -> "*/*"
+        }
+        val clip = ClipData.newRawUri(files.first().name, uris.first()).apply {
+            for (i in 1 until uris.size) {
+                addItem(ClipData.Item(uris[i]))
+            }
+        }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = resolvedMime
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, "${uris.size} files from NANTEZFILES")
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Share ${uris.size} files").apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)

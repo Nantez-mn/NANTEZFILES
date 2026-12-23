@@ -101,7 +101,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -895,8 +897,10 @@ private fun PdfEditorBody(
     onAddTextBlock: () -> Unit
 ) {
     var toolMode by remember { mutableStateOf(PdfToolMode.ADD_TEXT) }
+    val themePrimaryArgb = MaterialTheme.colorScheme.primary.toArgb()
     var activeColorArgb by remember { mutableIntStateOf(AndroidColor.parseColor("#111111")) }
     var activeFontSizeSp by remember { mutableIntStateOf(15) }
+    var activeFontFamily by remember { mutableStateOf("Sans") }
     // Inline editing state: edit text right on the PDF page with NO popup dialog!
     var editingPageIdx by remember { mutableStateOf<Int?>(null) }
     var editingAnnotationId by remember { mutableStateOf<Long?>(null) }
@@ -909,28 +913,71 @@ private fun PdfEditorBody(
     val scope = rememberCoroutineScope()
     val safeIndex = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
 
+    fun pdfComposeFont(name: String): FontFamily = when (name.lowercase()) {
+        "serif" -> FontFamily.Serif
+        "mono", "monospace" -> FontFamily.Monospace
+        else -> FontFamily.SansSerif
+    }
+
+    fun estimateHeightFraction(text: String, fontSizeSp: Float, xFrac: Float): Float {
+        val availCharsPerLine = (((1f - xFrac).coerceAtLeast(0.25f) * 595f) / (fontSizeSp * 0.56f)).coerceAtLeast(10f)
+        val lineCount = text.split('\n').sumOf { line ->
+            ((line.length.coerceAtLeast(1)) / availCharsPerLine).toInt() + 1
+        }.coerceAtLeast(1)
+        return ((lineCount * fontSizeSp * 1.32f) / 842f).coerceIn(0.025f, 0.45f)
+    }
+
     fun commitInlineText() {
         val pIdx = editingPageIdx ?: return
         val page = pages.getOrNull(pIdx)
         val trimmed = editingDraft.trim()
         if (page != null) {
             val existingId = editingAnnotationId
-            val updatedAnnotations = when {
-                existingId != null && trimmed.isNotEmpty() -> page.annotations.map {
-                    if (it.id == existingId) it.copy(text = trimmed, colorArgb = activeColorArgb, fontSizeSp = activeFontSizeSp.toFloat()) else it
-                }
-                existingId != null -> page.annotations.filterNot { it.id == existingId }
-                trimmed.isNotEmpty() -> page.annotations + PdfTextAnnotation(
+            val updatedNote = when {
+                existingId != null && trimmed.isNotEmpty() -> page.annotations.firstOrNull { it.id == existingId }?.copy(
+                    text = trimmed,
+                    colorArgb = activeColorArgb,
+                    fontSizeSp = activeFontSizeSp.toFloat(),
+                    fontFamily = activeFontFamily
+                )
+                existingId == null && trimmed.isNotEmpty() -> PdfTextAnnotation(
                     id = System.currentTimeMillis(),
                     text = trimmed,
                     xFraction = editingPos.first,
                     yFraction = editingPos.second,
                     colorArgb = activeColorArgb,
-                    fontSizeSp = activeFontSizeSp.toFloat()
+                    fontSizeSp = activeFontSizeSp.toFloat(),
+                    fontFamily = activeFontFamily
                 )
+                else -> null
+            }
+            val rawUpdated = when {
+                existingId != null && updatedNote != null -> page.annotations.map {
+                    if (it.id == existingId) updatedNote else it
+                }
+                existingId != null -> page.annotations.filterNot { it.id == existingId }
+                updatedNote != null -> page.annotations + updatedNote
                 else -> page.annotations
             }
-            pages[pIdx] = page.copy(annotations = updatedAnnotations)
+            // Reflow annotations below the edited/added text downward if it pushed ahead and would overlap
+            val reflowed = if (updatedNote != null) {
+                val sorted = rawUpdated.sortedBy { it.yFraction }.toMutableList()
+                val pivotIdx = sorted.indexOfFirst { it.id == updatedNote.id }
+                if (pivotIdx >= 0) {
+                    var floorY = updatedNote.yFraction + estimateHeightFraction(updatedNote.text, updatedNote.fontSizeSp, updatedNote.xFraction) + 0.008f
+                    for (i in (pivotIdx + 1) until sorted.size) {
+                        val other = sorted[i]
+                        val xClose = kotlin.math.abs(other.xFraction - updatedNote.xFraction) < 0.45f
+                        if (xClose && other.yFraction < floorY) {
+                            val pushedY = floorY.coerceAtMost(0.94f)
+                            sorted[i] = other.copy(yFraction = pushedY)
+                            floorY = pushedY + estimateHeightFraction(other.text, other.fontSizeSp, other.xFraction) + 0.008f
+                        }
+                    }
+                }
+                sorted
+            } else rawUpdated
+            pages[pIdx] = page.copy(annotations = reflowed)
         }
         editingPageIdx = null
         editingAnnotationId = null
@@ -1037,15 +1084,15 @@ private fun PdfEditorBody(
                 }
                 val palette = listOf(
                     AndroidColor.parseColor("#111111"),
-                    AndroidColor.parseColor("#6535CA"),
+                    themePrimaryArgb,
                     AndroidColor.parseColor("#E53935"),
                     AndroidColor.parseColor("#1565C0"),
-                    AndroidColor.parseColor("#FBC02D")
-                )
+                    AndroidColor.parseColor("#2E7D32")
+                ).distinct()
                 items(palette) { argb ->
                     Surface(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .border(
                                 width = if (activeColorArgb == argb) 2.5.dp else 1.dp,
@@ -1060,6 +1107,23 @@ private fun PdfEditorBody(
                     AssistChip(
                         onClick = { activeFontSizeSp = (activeFontSizeSp + 2).let { if (it > 28) 12 else it } },
                         label = { Text("${activeFontSizeSp}pt") }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = {
+                            activeFontFamily = when (activeFontFamily) {
+                                "Sans" -> "Serif"
+                                "Serif" -> "Mono"
+                                else -> "Sans"
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = activeFontFamily,
+                                fontFamily = pdfComposeFont(activeFontFamily)
+                            )
+                        }
                     )
                 }
                 item {
@@ -1254,7 +1318,8 @@ private fun PdfEditorBody(
                                     Text(
                                         text = note.text,
                                         color = Color(note.colorArgb),
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = pdfComposeFont(note.fontFamily),
+                                        fontWeight = FontWeight.Normal,
                                         fontSize = (note.fontSizeSp * 0.85f).sp,
                                         modifier = Modifier
                                             .offset {
@@ -1269,6 +1334,7 @@ private fun PdfEditorBody(
                                                 editingDraft = note.text
                                                 activeColorArgb = note.colorArgb
                                                 activeFontSizeSp = note.fontSizeSp.roundToInt().coerceIn(10, 36)
+                                                activeFontFamily = note.fontFamily
                                             }
                                     )
                                 }
@@ -1292,8 +1358,9 @@ private fun PdfEditorBody(
                                             onValueChange = { editingDraft = it },
                                             textStyle = TextStyle(
                                                 color = Color(activeColorArgb),
+                                                fontFamily = pdfComposeFont(activeFontFamily),
                                                 fontSize = (activeFontSizeSp * 0.88f).sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                fontWeight = FontWeight.Normal
                                             ),
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier

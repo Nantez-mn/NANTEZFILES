@@ -93,6 +93,8 @@ import java.util.Locale
 @Composable
 fun NantezShareScreen(
     uiState: FilesUiState,
+    preselectedFileIds: List<String> = emptyList(),
+    onConsumePreselected: () -> Unit = {},
     onBack: () -> Unit,
     onFileReceived: suspend (File) -> Unit,
     onPreviewReceivedPath: (String) -> Unit
@@ -138,6 +140,15 @@ fun NantezShareScreen(
     var fileFilterQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<FileCategory?>(null) }
     val selectedIds = remember { mutableStateListOf<String>() }
+
+    LaunchedEffect(preselectedFileIds) {
+        if (preselectedFileIds.isNotEmpty()) {
+            selectedIds.clear()
+            selectedIds.addAll(preselectedFileIds.distinct())
+            activeTab = 0
+            onConsumePreselected()
+        }
+    }
 
     val filteredFiles = remember(uiState.files, fileFilterQuery, selectedCategory) {
         val q = fileFilterQuery.trim()

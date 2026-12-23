@@ -114,6 +114,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.ui.components.ShareMethodDialog
+import kotlinx.coroutines.delay
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -186,6 +189,8 @@ fun VioletFilesApp(
     var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
     var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
+    var pendingShareMethodFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
+    var pendingWifiShareIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var imageEditTarget by remember { mutableStateOf<ManagedFile?>(null) }
     var externalOpenedFile by remember { mutableStateOf<ManagedFile?>(null) }
     var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
@@ -290,6 +295,18 @@ fun VioletFilesApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Silent background delta refresh every 30 seconds while app is resumed
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(30_000L)
+                if (StoragePermissions.hasAllFilesAccess(context) || StoragePermissions.hasMediaAccess(context)) {
+                    viewModel.performQuickTabRefresh(silent = true)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -313,10 +330,13 @@ fun VioletFilesApp(
         }
     }
 
+    fun shareFiles(files: List<ManagedFile>) {
+        if (files.isEmpty()) return
+        pendingShareMethodFiles = files
+    }
+
     fun shareFile(file: ManagedFile) {
-        FileUtils.shareFile(context, file).onFailure {
-            Toast.makeText(context, "Unable to share ${file.name}", Toast.LENGTH_SHORT).show()
-        }
+        shareFiles(listOf(file))
     }
 
     fun navigateToPreview(file: ManagedFile) {
@@ -826,6 +846,7 @@ fun VioletFilesApp(
                             onMoveSafe = viewModel::moveToSafeFolder,
                             onExportDownloads = viewModel::exportToDownloads,
                             onShareFile = ::shareFile,
+                            onShareFiles = ::shareFiles,
                             onOpenExternal = ::openExternal,
                             onDeleteFile = { viewModel.deleteFiles(listOf(it)) },
                             onCreateQuickDoc = { name, body -> viewModel.createQuickDocument(name, body) },
@@ -894,6 +915,7 @@ fun VioletFilesApp(
                             onMoveSafe = viewModel::moveToSafeFolder,
                             onExportDownloads = viewModel::exportToDownloads,
                             onShareFile = ::shareFile,
+                            onShareFiles = ::shareFiles,
                             onOpenExternal = ::openExternal,
                             onDeleteFiles = viewModel::deleteFiles,
                             activeAudioId = audioState.currentFile?.id,
@@ -917,7 +939,8 @@ fun VioletFilesApp(
                             onEditImage = { file -> imageEditTarget = file },
                             onTogglePin = viewModel::togglePin,
                             initialRelDir = if (browserScope is BrowserScope.InternalStorage) pendingInternalRelDir else null,
-                            onConsumeInitialRelDir = { pendingInternalRelDir = null }
+                            onConsumeInitialRelDir = { pendingInternalRelDir = null },
+                            latestConversionTimestamp = conversionState.latestOutputs.maxOfOrNull { it.lastModified } ?: 0L
                         )
                     }
 
@@ -1067,6 +1090,8 @@ fun VioletFilesApp(
                         NantezShareScreen(
                             uiState = uiState,
                             onBack = { navController.popBackStack() },
+                            preselectedFileIds = pendingWifiShareIds,
+                            onConsumePreselected = { pendingWifiShareIds = emptyList() },
                             onFileReceived = { savedFile ->
                                 viewModel.fileRepository.upsertSingleFileFromPath(savedFile)
                             },
@@ -1341,6 +1366,32 @@ fun VioletFilesApp(
             )
         }
 
+        pendingShareMethodFiles?.let { shareTargets ->
+            ShareMethodDialog(
+                files = shareTargets,
+                onDismiss = { pendingShareMethodFiles = null },
+                onSystemShare = {
+                    pendingShareMethodFiles = null
+                    FileUtils.shareFiles(context, shareTargets).onFailure {
+                        Toast.makeText(
+                            context,
+                            if (shareTargets.size == 1) "Unable to share ${shareTargets.first().name}"
+                            else "Unable to share ${shareTargets.size} files",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onWifiShare = {
+                    pendingWifiShareIds = shareTargets.map { it.id }
+                    pendingShareMethodFiles = null
+                    viewModel.clearSelection()
+                    navController.navigate(ROUTE_FILE_SHARE) {
+                        launchSingleTop = true
+                    }
+                }
+            )
+        }
+
         imageEditTarget?.let { targetImg ->
             ImageEditorModal(
                 file = targetImg,
@@ -1374,8 +1425,8 @@ internal fun pickSiblingAfterDelete(
     if (remaining.isEmpty()) return null
     val idx = playlist.indexOfFirst { it.id == deletedId }
     return if (idx >= 0) {
-        playlist.getOrNull(idx - 1)?.takeIf { it.id != deletedId }
-            ?: playlist.getOrNull(idx + 1)?.takeIf { it.id != deletedId }
+        playlist.getOrNull(idx + 1)?.takeIf { it.id != deletedId }
+            ?: playlist.getOrNull(idx - 1)?.takeIf { it.id != deletedId }
             ?: remaining.firstOrNull()
     } else {
         remaining.firstOrNull()

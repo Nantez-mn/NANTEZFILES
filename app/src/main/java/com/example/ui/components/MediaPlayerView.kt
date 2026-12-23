@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -84,6 +85,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -159,6 +161,18 @@ private data class GestureHudState(
     val percent: Float = 0f, // 0f..1f
     val seekDeltaSec: Int = 0
 )
+
+internal enum class VideoAspectMode(val shortLabel: String) {
+    AUTO("Auto"),
+    PORTRAIT_9_16("9:16"),
+    LANDSCAPE_16_9("16:9");
+
+    fun next(): VideoAspectMode = when (this) {
+        AUTO -> PORTRAIT_9_16
+        PORTRAIT_9_16 -> LANDSCAPE_16_9
+        LANDSCAPE_16_9 -> AUTO
+    }
+}
 
 /**
  * Classifies a tap across the video stage width:
@@ -561,7 +575,7 @@ private fun VideoMediaPlayerContent(
     var controlsVisible by remember(file.id) { mutableStateOf(true) }
     var controlInteractionTick by remember { mutableIntStateOf(0) }
     var isTouchingFloatingBar by remember { mutableStateOf(false) }
-    val floatingChipsScrollState = rememberScrollState()
+    var aspectMode by rememberSaveable { mutableStateOf(VideoAspectMode.AUTO) }
     var isUserSeeking by remember(file.id) { mutableStateOf(false) }
     var seekSliderMs by remember(file.id) { mutableFloatStateOf(0f) }
 
@@ -626,19 +640,26 @@ private fun VideoMediaPlayerContent(
         isCurrentVideo,
         mediaState.videoWidth,
         mediaState.videoHeight,
-        effectiveCover
+        effectiveCover,
+        aspectMode
     ) {
-        val w = when {
-            isCurrentVideo && mediaState.videoWidth > 0 -> mediaState.videoWidth
-            effectiveCover != null && effectiveCover.width > 0 -> effectiveCover.width
-            else -> 16
+        when (aspectMode) {
+            VideoAspectMode.PORTRAIT_9_16 -> 9f / 16f
+            VideoAspectMode.LANDSCAPE_16_9 -> 16f / 9f
+            VideoAspectMode.AUTO -> {
+                val w = when {
+                    isCurrentVideo && mediaState.videoWidth > 0 -> mediaState.videoWidth
+                    effectiveCover != null && effectiveCover.width > 0 -> effectiveCover.width
+                    else -> 16
+                }
+                val h = when {
+                    isCurrentVideo && mediaState.videoHeight > 0 -> mediaState.videoHeight
+                    effectiveCover != null && effectiveCover.height > 0 -> effectiveCover.height
+                    else -> 9
+                }
+                (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.5f)
+            }
         }
-        val h = when {
-            isCurrentVideo && mediaState.videoHeight > 0 -> mediaState.videoHeight
-            effectiveCover != null && effectiveCover.height > 0 -> effectiveCover.height
-            else -> 9
-        }
-        (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.5f)
     }
 
     val videoResolutionLabel = if (isCurrentVideo && mediaState.videoWidth > 0 && mediaState.videoHeight > 0) {
@@ -655,18 +676,16 @@ private fun VideoMediaPlayerContent(
         }
     }
 
-    // Auto-hide floating controls after 4 seconds idle; stays open while scrolling/touching and restarts countdown once stopped
+    // Auto-hide floating controls after 4 seconds idle; stays open while touching and restarts countdown once stopped
     LaunchedEffect(
         controlsVisible,
         controlInteractionTick,
         isUserSeeking,
-        isTouchingFloatingBar,
-        floatingChipsScrollState.isScrollInProgress
+        isTouchingFloatingBar
     ) {
         if (controlsVisible &&
             !isUserSeeking &&
-            !isTouchingFloatingBar &&
-            !floatingChipsScrollState.isScrollInProgress
+            !isTouchingFloatingBar
         ) {
             delay(4000L)
             controlsVisible = false
@@ -752,11 +771,19 @@ private fun VideoMediaPlayerContent(
                 },
             contentAlignment = Alignment.Center
         ) {
-            Surface(
-                modifier = Modifier
+            val stageModifier = if (aspectMode == VideoAspectMode.PORTRAIT_9_16) {
+                Modifier
+                    .fillMaxHeight()
+                    .aspectRatio(videoAspectRatio, matchHeightConstraintsFirst = true)
+                    .clip(RoundedCornerShape(18.dp))
+            } else {
+                Modifier
                     .fillMaxWidth()
                     .aspectRatio(videoAspectRatio)
-                    .clip(RoundedCornerShape(18.dp)),
+                    .clip(RoundedCornerShape(18.dp))
+            }
+            Surface(
+                modifier = stageModifier,
                 shape = RoundedCornerShape(18.dp),
                 color = Color(0xFF0D0A16),
                 tonalElevation = 4.dp
@@ -962,7 +989,12 @@ private fun VideoMediaPlayerContent(
                     controlInteractionTick++
                     onToggleStar()
                 },
-                chipsScrollState = floatingChipsScrollState,
+                aspectModeLabel = aspectMode.shortLabel,
+                showAspectModeButton = true,
+                onCycleAspectMode = {
+                    controlInteractionTick++
+                    aspectMode = aspectMode.next()
+                },
                 floatingOverlay = true,
                 onOpenEq = {},
                 onToggleAutoScroll = {
@@ -981,11 +1013,11 @@ private fun VideoMediaPlayerContent(
                 },
                 onPrev = {
                     controlInteractionTick++
-                    if (hasPrev) onSelectTrack(activePlaylist[currentIndex - 1])
+                    AudioPlaybackController.playPrevious()
                 },
                 onNext = {
                     controlInteractionTick++
-                    if (hasNext) onSelectTrack(activePlaylist[currentIndex + 1])
+                    AudioPlaybackController.playNext()
                 },
                 onSeekBy = { delta ->
                     controlInteractionTick++
@@ -1046,7 +1078,9 @@ private fun TransportControlsCard(
     showLoveButton: Boolean = false,
     isStarred: Boolean = false,
     onToggleStar: () -> Unit = {},
-    chipsScrollState: ScrollState = rememberScrollState(),
+    aspectModeLabel: String = "Auto",
+    showAspectModeButton: Boolean = false,
+    onCycleAspectMode: () -> Unit = {},
     floatingOverlay: Boolean = false,
     onOpenEq: () -> Unit,
     onToggleAutoScroll: () -> Unit = {},
@@ -1174,32 +1208,38 @@ private fun TransportControlsCard(
                 }
             }
 
+            // Compact fitted utility bar — NO horizontal scrolling needed; every option stays visible at a glance
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(chipsScrollState),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val activeTint = if (floatingOverlay) Color(0xFFCBB2FF) else MaterialTheme.colorScheme.primary
+                val inactiveTint = if (floatingOverlay) Color(0xFFD6CEE8) else MaterialTheme.colorScheme.onSurfaceVariant
+
                 if (showLoveButton) {
-                    IconButton(
+                    CompactControlButton(
+                        icon = Icons.Rounded.Favorite,
+                        label = if (isStarred) "Starred" else "Star",
+                        selected = isStarred,
+                        activeTint = if (isStarred) Color(0xFFFF6B8B) else activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onToggleStar,
-                        modifier = Modifier.testTag("floating_love_star_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Favorite,
-                            contentDescription = if (isStarred) "Remove from Starred" else "Add to Starred",
-                            tint = if (isStarred) Color.White else Color(0xFF3B82F6),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("floating_love_star_button")
+                    )
                 }
-                AssistChip(
+                CompactControlButton(
+                    icon = Icons.Rounded.Speed,
+                    label = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x",
+                    selected = playbackSpeed != 1.0f,
+                    activeTint = activeTint,
+                    inactiveTint = inactiveTint,
                     onClick = onCycleSpeed,
-                    label = {
-                        Text(if (playbackSpeed == 1.0f) "1.0x" else "${playbackSpeed}x")
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(16.dp)) }
+                    modifier = Modifier.weight(1f)
                 )
                 if (playMode != null) {
                     val modeIcon = when (playMode) {
@@ -1208,80 +1248,103 @@ private fun TransportControlsCard(
                         PlaybackPlayMode.FOLLOW_ORDER -> Icons.AutoMirrored.Rounded.QueueMusic
                         PlaybackPlayMode.SHUFFLE -> Icons.Rounded.Shuffle
                     }
-                    FilterChip(
+                    CompactControlButton(
+                        icon = modeIcon,
+                        label = playMode.label,
                         selected = playMode != PlaybackPlayMode.OFF,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onToggleLoop,
-                        label = { Text(playMode.label) },
-                        leadingIcon = {
-                            Icon(modeIcon, null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("audio_play_mode_chip")
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("audio_play_mode_chip")
                     )
                 } else {
-                    FilterChip(
+                    CompactControlButton(
+                        icon = if (isLooping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        label = if (isLooping) "Loop" else "Off",
                         selected = isLooping,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onToggleLoop,
-                        label = { Text(if (isLooping) "Loop On" else "Loop") },
-                        leadingIcon = {
-                            Icon(
-                                if (isLooping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 if (showAutoScrollChip) {
-                    FilterChip(
+                    CompactControlButton(
+                        icon = Icons.Rounded.SwipeVertical,
+                        label = if (autoScrollEnabled) "Scroll" else "Manual",
                         selected = autoScrollEnabled,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onToggleAutoScroll,
-                        label = { Text(if (autoScrollEnabled) "Auto-Scroll" else "Scroll Off") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.SwipeVertical, null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("video_autoscroll_chip")
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_autoscroll_chip")
                     )
                 }
                 if (showBackgroundPlayChip) {
-                    FilterChip(
+                    CompactControlButton(
+                        icon = Icons.Rounded.Headphones,
+                        label = if (backgroundPlayEnabled) "Bg On" else "Bg",
                         selected = backgroundPlayEnabled,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onToggleBackgroundPlay,
-                        label = { Text(if (backgroundPlayEnabled) "Bg Play On" else "Bg Play") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Headphones, null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("video_bg_play_chip")
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_bg_play_chip")
+                    )
+                }
+                if (showAspectModeButton) {
+                    CompactControlButton(
+                        icon = Icons.Rounded.ScreenRotation,
+                        label = aspectModeLabel,
+                        selected = aspectModeLabel != "Auto",
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
+                        onClick = onCycleAspectMode,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_aspect_ratio_button")
                     )
                 }
                 if (showEqButton) {
-                    FilterChip(
+                    CompactControlButton(
+                        icon = Icons.Rounded.Equalizer,
+                        label = "EQ",
                         selected = eqActive,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
                         onClick = onOpenEq,
-                        label = { Text("EQ") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Equalizer, null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("transport_eq_chip")
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("transport_eq_chip")
                     )
                 }
-                FilledTonalIconButton(onClick = onToggleMute) {
-                    Icon(
-                        if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute"
-                    )
-                }
+                CompactControlButton(
+                    icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = if (isMuted) "Muted" else "Mute",
+                    selected = isMuted,
+                    activeTint = activeTint,
+                    inactiveTint = inactiveTint,
+                    onClick = onToggleMute,
+                    modifier = Modifier.weight(1f)
+                )
                 if (onDelete != null || onConvert != null || onOpenExternal != null) {
                     var transportMoreExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        FilledTonalIconButton(
+                    Box(modifier = Modifier.weight(0.85f)) {
+                        CompactControlButton(
+                            icon = Icons.Rounded.MoreVert,
+                            label = "More",
+                            selected = false,
+                            activeTint = activeTint,
+                            inactiveTint = inactiveTint,
                             onClick = { transportMoreExpanded = true },
-                            modifier = Modifier.testTag("player_transport_more_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More player options"
-                            )
-                        }
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_transport_more_button")
+                        )
                         DropdownMenu(
                             expanded = transportMoreExpanded,
                             onDismissRequest = { transportMoreExpanded = false }
@@ -1327,6 +1390,52 @@ private fun TransportControlsCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactControlButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    activeTint: Color,
+    inactiveTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (selected) activeTint.copy(alpha = 0.18f) else Color.Transparent
+    val fgColor = if (selected) activeTint else inactiveTint
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        modifier = modifier.minimumInteractiveComponentSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 2.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fgColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = androidx.compose.ui.unit.TextUnit(9.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    lineHeight = androidx.compose.ui.unit.TextUnit(11f, androidx.compose.ui.unit.TextUnitType.Sp)
+                ),
+                color = fgColor,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
         }
     }
 }
