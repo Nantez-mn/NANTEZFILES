@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAdd
@@ -149,6 +150,7 @@ fun FilesHomeScreen(
     onMoveTo: (ManagedFile) -> Unit = {},
     onBatchCopyTo: (List<ManagedFile>) -> Unit = {},
     onBatchMoveTo: (List<ManagedFile>) -> Unit = {},
+    onBatchMoveSafe: (List<ManagedFile>) -> Unit = { list -> list.forEach(onMoveSafe) },
     onEditImage: (ManagedFile) -> Unit = {},
     onTogglePin: (ManagedFile) -> Unit = {},
     onOpenAppInspector: () -> Unit = {},
@@ -287,24 +289,56 @@ fun FilesHomeScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             if (inSearchSelection) {
-                                Row {
+                                var homeBatchMore by remember { mutableStateOf(false) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(onClick = { onSelectAll(uiState.files) }) {
                                         Icon(Icons.Rounded.SelectAll, "Select all")
                                     }
                                     IconButton(onClick = { onShareFiles(selectedSearchFiles) }) {
                                         Icon(Icons.Rounded.Share, "Share selected files")
                                     }
-                                    IconButton(onClick = { onBatchCopyTo(selectedSearchFiles) }) {
-                                        Icon(Icons.Rounded.ContentCopy, "Copy to folder")
-                                    }
-                                    IconButton(onClick = { onBatchMoveTo(selectedSearchFiles) }) {
-                                        Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move to folder")
-                                    }
                                     IconButton(onClick = { pendingDeleteList = selectedSearchFiles }) {
                                         Icon(Icons.Rounded.Delete, "Move to Trash", tint = MaterialTheme.colorScheme.error)
                                     }
-                                    IconButton(onClick = onClearSelection) {
-                                        Icon(Icons.Rounded.Close, "Clear selection")
+                                    IconButton(onClick = { homeBatchMore = true }) {
+                                        Icon(Icons.Rounded.MoreVert, "More actions")
+                                        DropdownMenu(
+                                            expanded = homeBatchMore,
+                                            onDismissRequest = { homeBatchMore = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Move to Safe Folder") },
+                                                leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+                                                onClick = {
+                                                    homeBatchMore = false
+                                                    onBatchMoveSafe(selectedSearchFiles)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Copy to folder…") },
+                                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                                                onClick = {
+                                                    homeBatchMore = false
+                                                    onBatchCopyTo(selectedSearchFiles)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Move to folder…") },
+                                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                                onClick = {
+                                                    homeBatchMore = false
+                                                    onBatchMoveTo(selectedSearchFiles)
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Clear selection") },
+                                                leadingIcon = { Icon(Icons.Rounded.Close, null) },
+                                                onClick = {
+                                                    homeBatchMore = false
+                                                    onClearSelection()
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

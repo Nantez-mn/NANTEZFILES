@@ -3,7 +3,9 @@ package com.example.ui.components
 import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.os.Build
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -62,7 +65,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.ScreenLockRotation
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.ScreenRotationAlt
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -109,6 +114,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -196,6 +202,7 @@ fun InAppMediaPlayer(
     onOpenExternal: () -> Unit,
     onToggleStar: () -> Unit = {},
     onDelete: (() -> Unit)? = null,
+    onMoveSafe: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (isVideo) {
@@ -207,6 +214,7 @@ fun InAppMediaPlayer(
             onOpenExternal = onOpenExternal,
             onToggleStar = onToggleStar,
             onDelete = onDelete,
+            onMoveSafe = onMoveSafe,
             modifier = modifier
         )
     } else {
@@ -217,6 +225,7 @@ fun InAppMediaPlayer(
             onConvert = onConvert,
             onOpenExternal = onOpenExternal,
             onDelete = onDelete,
+            onMoveSafe = onMoveSafe,
             modifier = modifier
         )
     }
@@ -230,6 +239,7 @@ private fun AudioMediaPlayerContent(
     onConvert: () -> Unit,
     onOpenExternal: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onMoveSafe: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -473,6 +483,7 @@ private fun AudioMediaPlayerContent(
                         onToggleLoop = { AudioPlaybackController.cyclePlayMode() },
                         onToggleMute = { AudioPlaybackController.toggleMute() },
                         onDelete = onDelete,
+                        onMoveSafe = onMoveSafe,
                         onConvert = onConvert,
                         onOpenExternal = onOpenExternal
                     )
@@ -562,6 +573,7 @@ private fun VideoMediaPlayerContent(
     onOpenExternal: () -> Unit,
     onToggleStar: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onMoveSafe: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -575,7 +587,26 @@ private fun VideoMediaPlayerContent(
     var controlsVisible by remember(file.id) { mutableStateOf(true) }
     var controlInteractionTick by remember { mutableIntStateOf(0) }
     var isTouchingFloatingBar by remember { mutableStateOf(false) }
-    var aspectMode by rememberSaveable { mutableStateOf(VideoAspectMode.AUTO) }
+    var isManualLandscape by rememberSaveable { mutableStateOf(false) }
+    var isAutoRotateEnabled by rememberSaveable { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val activity = remember(context) { context as? Activity }
+    val isLandscapeNow = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE || isManualLandscape
+
+    LaunchedEffect(isAutoRotateEnabled, isManualLandscape) {
+        activity?.requestedOrientation = when {
+            isAutoRotateEnabled -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            isManualLandscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     var isUserSeeking by remember(file.id) { mutableStateOf(false) }
     var seekSliderMs by remember(file.id) { mutableFloatStateOf(0f) }
 
@@ -640,26 +671,20 @@ private fun VideoMediaPlayerContent(
         isCurrentVideo,
         mediaState.videoWidth,
         mediaState.videoHeight,
-        effectiveCover,
-        aspectMode
+        effectiveCover
     ) {
-        when (aspectMode) {
-            VideoAspectMode.PORTRAIT_9_16 -> 9f / 16f
-            VideoAspectMode.LANDSCAPE_16_9 -> 16f / 9f
-            VideoAspectMode.AUTO -> {
-                val w = when {
-                    isCurrentVideo && mediaState.videoWidth > 0 -> mediaState.videoWidth
-                    effectiveCover != null && effectiveCover.width > 0 -> effectiveCover.width
-                    else -> 16
-                }
-                val h = when {
-                    isCurrentVideo && mediaState.videoHeight > 0 -> mediaState.videoHeight
-                    effectiveCover != null && effectiveCover.height > 0 -> effectiveCover.height
-                    else -> 9
-                }
-                (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.5f)
-            }
+        val w = when {
+            isCurrentVideo && mediaState.videoWidth > 0 -> mediaState.videoWidth
+            effectiveCover != null && effectiveCover.width > 0 -> effectiveCover.width
+            else -> 16
         }
+        val h = when {
+            isCurrentVideo && mediaState.videoHeight > 0 -> mediaState.videoHeight
+            effectiveCover != null && effectiveCover.height > 0 -> effectiveCover.height
+            else -> 9
+        }
+        val ratio = w.toFloat() / h.toFloat().coerceAtLeast(1f)
+        if (ratio.isFinite() && ratio > 0f) ratio.coerceIn(0.45f, 2.5f) else 16f / 9f
     }
 
     val videoResolutionLabel = if (isCurrentVideo && mediaState.videoWidth > 0 && mediaState.videoHeight > 0) {
@@ -761,32 +786,41 @@ private fun VideoMediaPlayerContent(
                 }
             )
     ) {
-        // Centered video stage filling available player viewport
-        Box(
+        // Centered video stage: fits rectangle fullscreen when rotated, clean card in portrait
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .then(if (isLandscapeNow) Modifier else Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
                 .graphicsLayer {
                     translationX = swipeDragOffsetX * 0.42f
                 },
             contentAlignment = Alignment.Center
         ) {
-            val stageModifier = if (aspectMode == VideoAspectMode.PORTRAIT_9_16) {
-                Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(videoAspectRatio, matchHeightConstraintsFirst = true)
-                    .clip(RoundedCornerShape(18.dp))
+            val safeRatio = if (videoAspectRatio.isFinite() && videoAspectRatio > 0f) {
+                videoAspectRatio.coerceIn(0.45f, 2.5f)
+            } else 16f / 9f
+            val stageModifier = if (isLandscapeNow) {
+                Modifier.fillMaxSize()
             } else {
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(videoAspectRatio)
-                    .clip(RoundedCornerShape(18.dp))
+                val boxW = maxWidth
+                val boxH = maxHeight
+                if (boxW > 0.dp && boxH > 0.dp && boxW / boxH > safeRatio) {
+                    Modifier
+                        .height(boxH)
+                        .width(boxH * safeRatio)
+                        .clip(RoundedCornerShape(18.dp))
+                } else {
+                    Modifier
+                        .width(boxW)
+                        .height(if (boxW > 0.dp) (boxW / safeRatio).coerceAtMost(boxH) else boxH)
+                        .clip(RoundedCornerShape(18.dp))
+                }
             }
             Surface(
                 modifier = stageModifier,
-                shape = RoundedCornerShape(18.dp),
+                shape = if (isLandscapeNow) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp),
                 color = Color(0xFF0D0A16),
-                tonalElevation = 4.dp
+                tonalElevation = if (isLandscapeNow) 0.dp else 4.dp
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -989,11 +1023,20 @@ private fun VideoMediaPlayerContent(
                     controlInteractionTick++
                     onToggleStar()
                 },
-                aspectModeLabel = aspectMode.shortLabel,
-                showAspectModeButton = true,
-                onCycleAspectMode = {
+                showRotateButton = true,
+                isLandscapeNow = isLandscapeNow,
+                onToggleRotate = {
                     controlInteractionTick++
-                    aspectMode = aspectMode.next()
+                    isAutoRotateEnabled = false
+                    isManualLandscape = !isLandscapeNow
+                },
+                showAutoRotateButton = true,
+                isAutoRotateEnabled = isAutoRotateEnabled,
+                onToggleAutoRotate = {
+                    controlInteractionTick++
+                    val next = !isAutoRotateEnabled
+                    isAutoRotateEnabled = next
+                    if (!next) isManualLandscape = false
                 },
                 floatingOverlay = true,
                 onOpenEq = {},
@@ -1040,6 +1083,7 @@ private fun VideoMediaPlayerContent(
                     AudioPlaybackController.toggleMute()
                 },
                 onDelete = onDelete,
+                onMoveSafe = onMoveSafe,
                 onConvert = onConvert,
                 onOpenExternal = onOpenExternal
             )
@@ -1078,9 +1122,12 @@ private fun TransportControlsCard(
     showLoveButton: Boolean = false,
     isStarred: Boolean = false,
     onToggleStar: () -> Unit = {},
-    aspectModeLabel: String = "Auto",
-    showAspectModeButton: Boolean = false,
-    onCycleAspectMode: () -> Unit = {},
+    showRotateButton: Boolean = false,
+    isLandscapeNow: Boolean = false,
+    onToggleRotate: () -> Unit = {},
+    showAutoRotateButton: Boolean = false,
+    isAutoRotateEnabled: Boolean = false,
+    onToggleAutoRotate: () -> Unit = {},
     floatingOverlay: Boolean = false,
     onOpenEq: () -> Unit,
     onToggleAutoScroll: () -> Unit = {},
@@ -1094,6 +1141,7 @@ private fun TransportControlsCard(
     onToggleLoop: () -> Unit,
     onToggleMute: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    onMoveSafe: (() -> Unit)? = null,
     onConvert: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null
 ) {
@@ -1296,17 +1344,30 @@ private fun TransportControlsCard(
                             .testTag("video_bg_play_chip")
                     )
                 }
-                if (showAspectModeButton) {
+                if (showRotateButton) {
                     CompactControlButton(
                         icon = Icons.Rounded.ScreenRotation,
-                        label = aspectModeLabel,
-                        selected = aspectModeLabel != "Auto",
+                        label = if (isLandscapeNow) "Normal" else "Rotate",
+                        selected = isLandscapeNow,
                         activeTint = activeTint,
                         inactiveTint = inactiveTint,
-                        onClick = onCycleAspectMode,
+                        onClick = onToggleRotate,
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("video_aspect_ratio_button")
+                            .testTag("video_rotate_button")
+                    )
+                }
+                if (showAutoRotateButton) {
+                    CompactControlButton(
+                        icon = if (isAutoRotateEnabled) Icons.Rounded.ScreenRotationAlt else Icons.Rounded.ScreenLockRotation,
+                        label = if (isAutoRotateEnabled) "Auto On" else "Auto",
+                        selected = isAutoRotateEnabled,
+                        activeTint = activeTint,
+                        inactiveTint = inactiveTint,
+                        onClick = onToggleAutoRotate,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("video_autorotate_button")
                     )
                 }
                 if (showEqButton) {
@@ -1364,6 +1425,17 @@ private fun TransportControlsCard(
                                         onDelete()
                                     },
                                     modifier = Modifier.testTag("player_transport_delete")
+                                )
+                            }
+                            if (onMoveSafe != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to Safe Folder") },
+                                    leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        transportMoreExpanded = false
+                                        onMoveSafe()
+                                    },
+                                    modifier = Modifier.testTag("player_transport_move_safe")
                                 )
                             }
                             if (onConvert != null) {

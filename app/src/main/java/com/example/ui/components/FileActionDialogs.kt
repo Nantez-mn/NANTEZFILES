@@ -94,6 +94,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -480,7 +485,7 @@ fun FileOverflowMenu(
             )
         }
         DropdownMenuItem(
-            text = { Text(if (file.isInSafeFolder) "Restore out of Private Vault" else "Hide in Private Folders") },
+            text = { Text(if (file.isInSafeFolder) "Restore from Safe Folder" else "Move to Safe Folder") },
             leadingIcon = { Icon(if (file.isInSafeFolder) Icons.Rounded.LockOpen else Icons.Rounded.Lock, null) },
             onClick = { onDismiss(); onMoveSafe() }
         )
@@ -979,3 +984,111 @@ fun ShareMethodDialog(
     )
 }
 
+@Composable
+fun SafeFolderPinPromptDialog(
+    files: List<ManagedFile>,
+    hasSafePin: Boolean,
+    onVerifyPin: suspend (String) -> Boolean,
+    onSetupPinAndMove: (String) -> Unit,
+    onVerifiedMove: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var pin by remember(files) { mutableStateOf("") }
+    var confirmPin by remember(files) { mutableStateOf("") }
+    var errorMsg by remember(files) { mutableStateOf<String?>(null) }
+    var checking by remember(files) { mutableStateOf(false) }
+
+    val label = if (files.size == 1) "\"${files.first().name}\"" else "${files.size} files"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = {
+            Text(if (hasSafePin) "Move to Safe Folder" else "Set Safe Folder PIN")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (hasSafePin) {
+                        "Enter your PIN to move $label to Safe Folder."
+                    } else {
+                        "Create a 4–8 digit PIN to protect Safe Folder and move $label."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { raw ->
+                        pin = raw.filter { it.isDigit() }.take(8)
+                        errorMsg = null
+                    },
+                    singleLine = true,
+                    label = { Text(if (hasSafePin) "Enter PIN" else "New PIN (4–8 digits)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    isError = errorMsg != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("safe_folder_pin_input")
+                )
+                if (!hasSafePin) {
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { raw ->
+                            confirmPin = raw.filter { it.isDigit() }.take(8)
+                            errorMsg = null
+                        },
+                        singleLine = true,
+                        label = { Text("Confirm PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        isError = errorMsg != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("safe_folder_pin_confirm_input")
+                    )
+                }
+                errorMsg?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !checking && pin.length >= 4 && (hasSafePin || confirmPin.length >= 4),
+                onClick = {
+                    if (!hasSafePin) {
+                        if (pin != confirmPin) {
+                            errorMsg = "PINs do not match."
+                        } else {
+                            onSetupPinAndMove(pin)
+                        }
+                    } else {
+                        checking = true
+                        scope.launch {
+                            val ok = onVerifyPin(pin)
+                            checking = false
+                            if (ok) {
+                                onVerifiedMove()
+                            } else {
+                                errorMsg = "Incorrect PIN. Try again."
+                                pin = ""
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("safe_folder_pin_confirm_button")
+            ) {
+                Text(if (hasSafePin) "Move" else "Set & Move")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

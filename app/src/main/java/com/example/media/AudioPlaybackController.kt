@@ -1052,8 +1052,8 @@ object AudioPlaybackController {
                 }
                 val videoPlayerPreloadCap = when {
                     isUltraLowRamMode -> 0
-                    isLowRamMode -> 1
-                    else -> 3
+                    isLowRamMode -> 0
+                    else -> 1
                 }
                 val topVideoPlayerIds = targets.take(videoPlayerPreloadCap).map { it.id }.toSet()
                 for (item in targets) {
@@ -1210,7 +1210,8 @@ object AudioPlaybackController {
     }
 
     private fun warmVideoMediaPlayer(ctx: Context, file: ManagedFile) {
-        if (preloadedVideoPlayers.size >= 3) return
+        if (isLowRamMode || isUltraLowRamMode) return
+        if (preloadedVideoPlayers.size >= 1) return
         val mp = runCatching { MediaPlayer() }.getOrNull() ?: return
         val entry = PreloadedAudioEntry(fileId = file.id, player = mp, isVideo = true)
         val prev = preloadedVideoPlayers.putIfAbsent(file.id, entry)

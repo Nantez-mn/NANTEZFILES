@@ -83,6 +83,7 @@ data class FilesUiState(
     val randomSeed: Long = 0L,
     val selectedIds: Set<String> = emptySet(),
     val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val customAccentArgb: Int? = null,
     val hasSafePin: Boolean = false,
     val isSafeUnlocked: Boolean = false,
     val isScanning: Boolean = false,
@@ -135,6 +136,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         uiPrefs.getLong("random_seed", 0L).takeIf { it != 0L } ?: System.currentTimeMillis()
     )
     private val _selectedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _customAccentArgb = MutableStateFlow<Int?>(
+        if (uiPrefs.getBoolean("has_custom_accent", false)) {
+            uiPrefs.getInt("custom_accent_argb", 0xFF7C4DFF.toInt())
+        } else {
+            null
+        }
+    )
     private val _isSafeUnlocked = MutableStateFlow(false)
     private val _isScanning = MutableStateFlow(false)
     private val _hasAllFilesAccess = MutableStateFlow(StoragePermissions.hasAllFilesAccess(application))
@@ -255,7 +263,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         fileRepository.playlistsFlow,
         prefsRepo.themeMode,
         prefsRepo.safePinHash,
-        prefsRepo.lastScanTime
+        prefsRepo.lastScanTime,
+        _customAccentArgb
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         AuxDataState(
@@ -264,7 +273,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             playlists = values[2] as List<AudioPlaylist>,
             theme = values[3] as AppThemeMode,
             pinHash = values[4] as String?,
-            lastScan = values[5] as Long
+            lastScan = values[5] as Long,
+            customAccentArgb = values[6] as Int?
         )
     }
 
@@ -274,7 +284,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val playlists: List<AudioPlaylist>,
         val theme: AppThemeMode,
         val pinHash: String?,
-        val lastScan: Long
+        val lastScan: Long,
+        val customAccentArgb: Int?
     )
 
     private data class FlagsUiState(
@@ -339,6 +350,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             randomSeed = flags.randomSeed,
             selectedIds = flags.selected,
             themeMode = aux.theme,
+            customAccentArgb = aux.customAccentArgb,
             hasSafePin = !aux.pinHash.isNullOrEmpty(),
             isSafeUnlocked = flags.safeUnlocked,
             isScanning = flags.scanning,
@@ -354,6 +366,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             sortOption = _sortOption.value,
             scopeSorts = _scopeSorts.value,
             randomSeed = _randomSeed.value,
+            customAccentArgb = _customAccentArgb.value,
             hasAllFilesAccess = StoragePermissions.hasAllFilesAccess(application)
         )
     )
@@ -685,6 +698,21 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setCustomAccentArgb(argb: Int?) {
+        _customAccentArgb.value = argb
+        if (argb == null) {
+            uiPrefs.edit()
+                .putBoolean("has_custom_accent", false)
+                .remove("custom_accent_argb")
+                .apply()
+        } else {
+            uiPrefs.edit()
+                .putBoolean("has_custom_accent", true)
+                .putInt("custom_accent_argb", argb)
+                .apply()
+        }
     }
 
     fun cycleThemeMode() {
@@ -1168,10 +1196,49 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun moveToSafeFolder(file: ManagedFile) {
+        moveFilesToSafeFolder(listOf(file))
+    }
+
+    fun moveFilesToSafeFolder(files: List<ManagedFile>) {
+        if (files.isEmpty()) return
         viewModelScope.launch {
-            fileRepository.moveToSafeFolder(file)
-                .onSuccess { _events.emit("Moved ${it.name} to Private Folders") }
-                .onFailure { _events.emit(it.message ?: "Failed to move file") }
+            val ids = files.map { it.id }.toSet()
+            var movedCount = 0
+            var lastErr: String? = null
+            for (file in files) {
+                if (file.isInSafeFolder) continue
+                fileRepository.moveToSafeFolder(file)
+                    .onSuccess { movedCount++ }
+                    .onFailure { lastErr = it.message }
+            }
+            _selectedIds.value = _selectedIds.value - ids
+            when {
+                movedCount == 1 -> _events.emit("Moved to Safe Folder")
+                movedCount > 1 -> _events.emit("Moved $movedCount files to Safe Folder")
+                lastErr != null -> _events.emit(lastErr ?: "Failed to move file")
+            }
+        }
+    }
+
+    fun setupSafePinAndMove(pin: String, files: List<ManagedFile>) {
+        viewModelScope.launch {
+            prefsRepo.setSafePin(pin)
+            _isSafeUnlocked.value = true
+            val ids = files.map { it.id }.toSet()
+            var movedCount = 0
+            for (file in files) {
+                if (!file.isInSafeFolder) {
+                    fileRepository.moveToSafeFolder(file).onSuccess { movedCount++ }
+                }
+            }
+            _selectedIds.value = _selectedIds.value - ids
+            _events.emit(
+                when {
+                    movedCount == 1 -> "PIN set · Moved to Safe Folder"
+                    movedCount > 1 -> "PIN set · Moved $movedCount files to Safe Folder"
+                    else -> "Safe Folder PIN created"
+                }
+            )
         }
     }
 

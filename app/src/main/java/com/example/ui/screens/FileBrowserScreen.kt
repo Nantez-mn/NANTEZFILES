@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -165,6 +166,7 @@ fun FileBrowserScreen(
     onToggleStar: (ManagedFile) -> Unit,
     onRenameFile: (ManagedFile, String) -> Unit,
     onMoveSafe: (ManagedFile) -> Unit,
+    onMoveSafeFiles: (List<ManagedFile>) -> Unit = { list -> list.forEach(onMoveSafe) },
     onExportDownloads: (ManagedFile) -> Unit,
     onShareFile: (ManagedFile) -> Unit,
     onShareFiles: (List<ManagedFile>) -> Unit = { list -> if (list.isNotEmpty()) onShareFile(list.first()) },
@@ -423,7 +425,7 @@ fun FileBrowserScreen(
     val audioMap = remember(baseFiles, isAudioCategoryScreen) {
         if (isAudioCategoryScreen) baseFiles.associateBy { it.id } else emptyMap()
     }
-    val gridColumns = if (isVideoCategoryScreen || isImageCategoryScreen) 4 else 2
+    val gridColumns = if (isVideoCategoryScreen || isImageCategoryScreen) 3 else 2
     val chunkedGridRows = remember(displayedFiles, isGridView, gridColumns) {
         if (isGridView) displayedFiles.chunked(gridColumns) else emptyList()
     }
@@ -451,48 +453,15 @@ fun FileBrowserScreen(
                         )
                     },
                     actions = {
-                        IconButton(onClick = { onSelectAll(displayedFiles) }) {
-                            Icon(Icons.Rounded.SelectAll, "Select all")
-                        }
+                        var batchMoreExpanded by remember { mutableStateOf(false) }
                         val selectedAudio = remember(selectedFiles) {
                             selectedFiles.filter { MediaFormats.isAudio(it) }
                         }
-                        if (selectedAudio.isNotEmpty()) {
-                            IconButton(
-                                onClick = { pendingBatchPlaylistTracks = selectedAudio },
-                                modifier = Modifier.testTag("batch_add_to_playlist_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add selected to playlist")
-                            }
-                        }
                         IconButton(
-                            onClick = { pendingTransferFolderFiles = selectedFiles to true },
-                            modifier = Modifier.testTag("batch_copy_to_folder_button")
+                            onClick = { onSelectAll(displayedFiles) },
+                            modifier = Modifier.testTag("batch_select_all_button")
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, "Copy selected to folder")
-                        }
-                        IconButton(
-                            onClick = { pendingTransferFolderFiles = selectedFiles to false },
-                            modifier = Modifier.testTag("batch_move_to_folder_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, "Move selected to folder")
-                        }
-                        if (selectedFiles.size == 1) {
-                            IconButton(onClick = {
-                                val target = selectedFiles.first()
-                                onClearSelection()
-                                onConvertFile(target)
-                            }) {
-                                Icon(Icons.Rounded.SwapHoriz, "Convert file")
-                            }
-                        } else if (selectedFiles.all { it.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp") }) {
-                            IconButton(onClick = {
-                                val imgs = selectedFiles.toList()
-                                onClearSelection()
-                                onBatchImagesToPdf(imgs)
-                            }) {
-                                Icon(Icons.Rounded.PictureAsPdf, "Combine images to PDF")
-                            }
+                            Icon(Icons.Rounded.SelectAll, "Select all")
                         }
                         IconButton(
                             onClick = { onShareFiles(selectedFiles.toList()) },
@@ -500,18 +469,90 @@ fun FileBrowserScreen(
                         ) {
                             Icon(Icons.Rounded.Share, "Share selected files")
                         }
-                        IconButton(onClick = {
-                            val items = selectedFiles.toList()
-                            onClearSelection()
-                            onBatchZip(items)
-                        }) {
-                            Icon(Icons.Rounded.FolderZip, "Compress to ZIP")
-                        }
                         IconButton(
                             onClick = { pendingDeleteList = selectedFiles },
                             modifier = Modifier.testTag("batch_delete_button")
                         ) {
                             Icon(Icons.Rounded.Delete, "Move selected to Trash", tint = MaterialTheme.colorScheme.error)
+                        }
+                        IconButton(
+                            onClick = { batchMoreExpanded = true },
+                            modifier = Modifier.testTag("batch_more_button")
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, "More actions")
+                            DropdownMenu(
+                                expanded = batchMoreExpanded,
+                                onDismissRequest = { batchMoreExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Move to Safe Folder") },
+                                    leadingIcon = { Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        batchMoreExpanded = false
+                                        onMoveSafeFiles(selectedFiles.toList())
+                                    },
+                                    modifier = Modifier.testTag("batch_move_safe_item")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy to folder…") },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                                    onClick = {
+                                        batchMoreExpanded = false
+                                        pendingTransferFolderFiles = selectedFiles to true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move to folder…") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.DriveFileMove, null) },
+                                    onClick = {
+                                        batchMoreExpanded = false
+                                        pendingTransferFolderFiles = selectedFiles to false
+                                    }
+                                )
+                                if (selectedAudio.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Add to playlist…") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                                        onClick = {
+                                            batchMoreExpanded = false
+                                            pendingBatchPlaylistTracks = selectedAudio
+                                        }
+                                    )
+                                }
+                                if (selectedFiles.size == 1) {
+                                    DropdownMenuItem(
+                                        text = { Text("Convert format…") },
+                                        leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null) },
+                                        onClick = {
+                                            batchMoreExpanded = false
+                                            val target = selectedFiles.first()
+                                            onClearSelection()
+                                            onConvertFile(target)
+                                        }
+                                    )
+                                } else if (selectedFiles.all { it.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp") }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Combine images to PDF") },
+                                        leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null) },
+                                        onClick = {
+                                            batchMoreExpanded = false
+                                            val imgs = selectedFiles.toList()
+                                            onClearSelection()
+                                            onBatchImagesToPdf(imgs)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Compress to ZIP") },
+                                    leadingIcon = { Icon(Icons.Rounded.FolderZip, null) },
+                                    onClick = {
+                                        batchMoreExpanded = false
+                                        val items = selectedFiles.toList()
+                                        onClearSelection()
+                                        onBatchZip(items)
+                                    }
+                                )
+                            }
                         }
                     }
                 )

@@ -224,9 +224,33 @@ class UniversalConverterEngine(
     ): ConversionResult {
         val outFile = fileRepository.uniqueTargetFile(outDir, "$baseName.pdf")
         onProgress(0.3f, "Laying out PDF pages…")
+        val isZipHeader = hasZipSignature(source)
         when (srcExt) {
             "docx" -> {
-                val blocks = OoxmlBuilders.readDocx(source)
+                val blocks = if (isZipHeader) {
+                    val parsed = runCatching { OoxmlBuilders.readDocx(source) }.getOrNull().orEmpty()
+                    if (parsed.isNotEmpty()) parsed
+                    else extractFallbackXmlBlocks(source, "word/document.xml", baseName)
+                } else {
+                    plainTextToBlocks(extractPrintableTextFallback(source, "DOCX"), baseName)
+                }
+                check(blocks.isNotEmpty()) {
+                    "Could not read any text or images from ${source.name}. File may be corrupted or password-protected."
+                }
+                PdfEngine.writeBlocksToPdf(blocks, baseName, outFile)
+            }
+            "odt" -> {
+                check(isZipHeader) { "This .odt file appears corrupted or incomplete." }
+                val blocks = extractFallbackXmlBlocks(source, "content.xml", baseName)
+                PdfEngine.writeBlocksToPdf(blocks, baseName, outFile)
+            }
+            "doc" -> {
+                val blocks = if (isZipHeader) {
+                    val parsed = runCatching { OoxmlBuilders.readDocx(source) }.getOrNull().orEmpty()
+                    if (parsed.isNotEmpty()) parsed else extractFallbackXmlBlocks(source, "word/document.xml", baseName)
+                } else {
+                    plainTextToBlocks(extractPrintableTextFallback(source, "DOC"), baseName)
+                }
                 PdfEngine.writeBlocksToPdf(blocks, baseName, outFile)
             }
             in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif") -> {
@@ -275,8 +299,59 @@ class UniversalConverterEngine(
                 PdfEngine.writeBlocksToPdf(blocks, baseName, outFile)
             }
         }
+        check(outFile.exists() && outFile.length() > 0L) {
+            "PDF export produced an empty file for ${source.name}. Please try again."
+        }
         onProgress(1f, "Done")
-        return ConversionResult(listOf(outFile), "Converted ${source.name} to PDF")
+        return ConversionResult(listOf(outFile), "Converted ${source.name} to PDF (${outFile.name})")
+    }
+
+    private fun hasZipSignature(file: File): Boolean {
+        if (!file.exists() || file.length() < 4L) return false
+        val header = ByteArray(4)
+        val count = runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(0)
+        return count >= 4 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+            ((header[2] == 0x03.toByte() && header[3] == 0x04.toByte()) ||
+                (header[2] == 0x05.toByte() && header[3] == 0x06.toByte()))
+    }
+
+    private fun extractFallbackXmlBlocks(zipFile: File, entryPath: String, baseName: String): List<DocxBlock> {
+        val blocks = mutableListOf<DocxBlock>()
+        runCatching {
+            ZipFile(zipFile).use { zip ->
+                val entry = zip.getEntry(entryPath) ?: return emptyList()
+                val xml = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                val paraRegex = Regex("<(?:w:p|text:p|text:h)[^>]*>(.*?)</(?:w:p|text:p|text:h)>", RegexOption.DOT_MATCHES_ALL)
+                val tagRegex = Regex("<[^>]+>")
+                paraRegex.findAll(xml).forEach { m ->
+                    val cleaned = tagRegex.replace(m.groupValues[1], "")
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'")
+                        .trim()
+                    if (cleaned.isNotEmpty()) {
+                        blocks.add(DocxBlock.Paragraph(listOf(DocxRun(cleaned))))
+                    }
+                }
+            }
+        }
+        return if (blocks.isNotEmpty()) blocks else listOf(DocxBlock.Heading(1, baseName))
+    }
+
+    private fun extractPrintableTextFallback(file: File, label: String): String {
+        val bytes = runCatching { file.readBytes() }.getOrElse { error("Unable to read $label file.") }
+        if (bytes.isEmpty()) error("This $label file is empty.")
+        val asciiRuns = Regex("[\\x20-\\x7E\\t\\r\\n]{6,}")
+            .findAll(String(bytes, Charsets.ISO_8859_1))
+            .map { it.value.trim() }
+            .filter { s -> s.count { it.isLetterOrDigit() } >= 4 && !s.startsWith("Root Entry") && !s.startsWith("SummaryInformation") }
+            .toList()
+        if (asciiRuns.isEmpty()) {
+            error("This legacy .$label file cannot be decoded automatically (may be encrypted or binary-only).")
+        }
+        return asciiRuns.joinToString("\n\n")
     }
 
     private fun convertToTxt(

@@ -2,18 +2,23 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,16 +27,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
@@ -42,6 +50,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -55,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -69,6 +80,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -76,18 +90,75 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.model.FileCategory
+import com.example.model.FileOrigin
 import com.example.model.ManagedFile
 import com.example.share.LanPeer
 import com.example.share.LanShareEngine
+import com.example.share.ShareTransferRecord
 import com.example.share.TransferPhase
 import com.example.ui.FilesUiState
 import com.example.ui.components.FileTypeBadgeIcon
+import com.example.ui.components.MediaFormats
 import com.example.util.FileUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+
+enum class ShareSortOption(val label: String) {
+    DATE_DESC("Newest"),
+    DATE_ASC("Oldest"),
+    NAME_ASC("Name A–Z"),
+    NAME_DESC("Name Z–A"),
+    SIZE_DESC("Largest"),
+    SIZE_ASC("Smallest")
+}
+
+internal fun groupShareFiles(
+    files: List<ManagedFile>,
+    sortOption: ShareSortOption
+): List<Pair<String, List<ManagedFile>>> {
+    if (files.isEmpty()) return emptyList()
+    val sorted = when (sortOption) {
+        ShareSortOption.DATE_DESC -> files.sortedByDescending { it.lastModified }
+        ShareSortOption.DATE_ASC -> files.sortedBy { it.lastModified }
+        ShareSortOption.NAME_ASC -> files.sortedBy { it.name.lowercase(Locale.ROOT) }
+        ShareSortOption.NAME_DESC -> files.sortedByDescending { it.name.lowercase(Locale.ROOT) }
+        ShareSortOption.SIZE_DESC -> files.sortedByDescending { it.sizeBytes }
+        ShareSortOption.SIZE_ASC -> files.sortedBy { it.sizeBytes }
+    }
+    val dateFmt = SimpleDateFormat("MMM yyyy", Locale.US)
+    val grouped = LinkedHashMap<String, MutableList<ManagedFile>>()
+    for (file in sorted) {
+        val groupKey = when (sortOption) {
+            ShareSortOption.DATE_DESC, ShareSortOption.DATE_ASC -> {
+                if (file.lastModified > 0L) dateFmt.format(Date(file.lastModified)) else "Unknown Date"
+            }
+            ShareSortOption.NAME_ASC, ShareSortOption.NAME_DESC -> {
+                val first = file.name.trim().firstOrNull()?.uppercaseChar() ?: '#'
+                if (first in 'A'..'Z') first.toString() else "#"
+            }
+            ShareSortOption.SIZE_DESC, ShareSortOption.SIZE_ASC -> {
+                val mb = file.sizeBytes / (1024.0 * 1024.0)
+                when {
+                    mb >= 50.0 -> "Large (50+ MB)"
+                    mb >= 5.0 -> "Medium (5–50 MB)"
+                    else -> "Small (< 5 MB)"
+                }
+            }
+        }
+        grouped.getOrPut(groupKey) { mutableListOf() }.add(file)
+    }
+    return grouped.entries.map { it.key to it.value }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,7 +210,10 @@ fun NantezShareScreen(
     var manualIp by remember { mutableStateOf("") }
     var fileFilterQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<FileCategory?>(null) }
+    var shareSort by remember { mutableStateOf(ShareSortOption.DATE_DESC) }
+    var showSortMenu by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
+    var quickPreviewFile by remember { mutableStateOf<ManagedFile?>(null) }
 
     LaunchedEffect(preselectedFileIds) {
         if (preselectedFileIds.isNotEmpty()) {
@@ -150,16 +224,17 @@ fun NantezShareScreen(
         }
     }
 
-    val filteredFiles = remember(uiState.files, fileFilterQuery, selectedCategory) {
+    val groupedFiles = remember(uiState.files, fileFilterQuery, selectedCategory, shareSort) {
         val q = fileFilterQuery.trim()
-        uiState.files.asSequence()
+        val filtered = uiState.files.asSequence()
             .filter { selectedCategory == null || it.category == selectedCategory }
             .filter {
                 q.isBlank() || it.name.contains(q, ignoreCase = true) ||
                     it.extension.contains(q, ignoreCase = true)
             }
-            .take(120)
+            .take(360)
             .toList()
+        groupShareFiles(filtered, shareSort)
     }
 
     val isTransferring = shareState.phase == TransferPhase.CONNECTING ||
@@ -187,6 +262,36 @@ fun NantezShareScreen(
                     }
                 },
                 actions = {
+                    if (activeTab == 0) {
+                        Box {
+                            IconButton(
+                                onClick = { showSortMenu = true },
+                                modifier = Modifier.testTag("share_sort_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Sort, "Sort files")
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                ShareSortOption.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = option.label,
+                                                fontWeight = if (shareSort == option) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (shareSort == option) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            shareSort = option
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     IconButton(onClick = { engine.refreshLocalIp() }) {
                         Icon(Icons.Rounded.Refresh, "Refresh network address")
                     }
@@ -216,7 +321,6 @@ fun NantezShareScreen(
                 )
             }
 
-            // Live Transfer Banner
             if (isTransferring || shareState.phase == TransferPhase.DONE || shareState.phase == TransferPhase.ERROR) {
                 val progress = if (shareState.totalBytes > 0L) {
                     (shareState.bytesTransferred.toFloat() / shareState.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -299,15 +403,35 @@ fun NantezShareScreen(
                     hotspotError = shareState.hotspotError,
                     history = shareState.history,
                     onToggleHotspot = ::toggleHotspot,
-                    onPreviewPath = onPreviewReceivedPath
+                    onQuickPreview = { rec ->
+                        val f = File(rec.savedPath)
+                        val ext = FileUtils.getExtension(rec.fileName)
+                        val mime = FileUtils.inferMimeType(rec.fileName)
+                        val parent = f.parentFile?.name ?: "NantezReceived"
+                        quickPreviewFile = ManagedFile(
+                            id = rec.savedPath,
+                            name = rec.fileName,
+                            extension = ext,
+                            mimeType = mime,
+                            sizeBytes = rec.sizeBytes,
+                            lastModified = if (f.exists()) f.lastModified() else System.currentTimeMillis(),
+                            uriString = "file://${rec.savedPath}",
+                            mediaContentUri = "",
+                            parentFolder = parent,
+                            relativePath = rec.savedPath,
+                            category = FileUtils.classifyCategory(ext, mime, parent),
+                            origin = FileOrigin.EXTERNAL_STORAGE,
+                            sourceTag = "Shared"
+                        )
+                    },
+                    onOpenFullPath = onPreviewReceivedPath
                 )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Nearby Auto-Discovered Devices
                     item {
                         Text(
                             text = "Nearby Phones (${shareState.peers.size})",
@@ -381,7 +505,6 @@ fun NantezShareScreen(
                         }
                     }
 
-                    // Manual IP Connect
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -414,18 +537,24 @@ fun NantezShareScreen(
                         }
                     }
 
-                    // File Picker
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Select Files to Send (${selectedIds.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Column {
+                                Text(
+                                    text = "Select Files (${selectedIds.size}) · ${shareSort.label}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Tap left icon to preview · tap right side to select",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             if (selectedIds.isNotEmpty()) {
                                 OutlinedButton(onClick = { selectedIds.clear() }) {
                                     Text("Clear")
@@ -433,6 +562,7 @@ fun NantezShareScreen(
                             }
                         }
                     }
+
                     item {
                         OutlinedTextField(
                             value = fileFilterQuery,
@@ -443,9 +573,12 @@ fun NantezShareScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+
                     item {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
@@ -464,42 +597,249 @@ fun NantezShareScreen(
                         }
                     }
 
-                    items(filteredFiles, key = { it.id }) { file: ManagedFile ->
-                        val checked = file.id in selectedIds
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            else MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (checked) selectedIds.remove(file.id) else selectedIds.add(file.id)
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = {
-                                        if (checked) selectedIds.remove(file.id) else selectedIds.add(file.id)
+                    groupedFiles.forEach { (groupLabel, groupItems) ->
+                        val allInGroupSelected = groupItems.isNotEmpty() && groupItems.all { it.id in selectedIds }
+                        item(key = "hdr_${shareSort.name}_$groupLabel") {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clickable {
+                                        if (allInGroupSelected) {
+                                            val removeIds = groupItems.map { it.id }.toSet()
+                                            selectedIds.removeAll(removeIds)
+                                        } else {
+                                            for (f in groupItems) {
+                                                if (f.id !in selectedIds) selectedIds.add(f.id)
+                                            }
+                                        }
                                     }
-                                )
-                                FileTypeBadgeIcon(file = file, size = 34.dp)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    .testTag("share_group_header_$groupLabel")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "$groupLabel (${groupItems.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = if (allInGroupSelected) "Deselect group" else "Select all",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Checkbox(
+                                            checked = allInGroupSelected,
+                                            onCheckedChange = { wantAll ->
+                                                if (wantAll) {
+                                                    for (f in groupItems) {
+                                                        if (f.id !in selectedIds) selectedIds.add(f.id)
+                                                    }
+                                                } else {
+                                                    selectedIds.removeAll(groupItems.map { it.id }.toSet())
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
+
+                        items(groupItems, key = { it.id }) { file: ManagedFile ->
+                            val checked = file.id in selectedIds
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // LEFT tap opens quick small preview modal
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { quickPreviewFile = file }
+                                            .testTag("share_preview_thumb"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FileTypeBadgeIcon(file = file, size = 44.dp)
+                                    }
+                                    // RIGHT side tap toggles selection
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (checked) selectedIds.remove(file.id) else selectedIds.add(file.id)
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = {
+                                                if (checked) selectedIds.remove(file.id) else selectedIds.add(file.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    quickPreviewFile?.let { file ->
+        ShareQuickPreviewDialog(
+            file = file,
+            onDismiss = { quickPreviewFile = null },
+            onOpenFull = {
+                quickPreviewFile = null
+                onPreviewReceivedPath(file.id)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ShareQuickPreviewDialog(
+    file: ManagedFile,
+    onDismiss: () -> Unit,
+    onOpenFull: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = file.extension.lowercase(Locale.ROOT)
+    val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
+    val isVideo = MediaFormats.isVideo(file)
+    var videoThumb by remember(file.id) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(file.id) {
+        if (isVideo) {
+            videoThumb = withContext(Dispatchers.IO) {
+                val r = MediaMetadataRetriever()
+                runCatching {
+                    val path = file.uriString.removePrefix("file://")
+                    if (File(path).exists()) r.setDataSource(path)
+                    else r.setDataSource(context, FileUtils.bestReadableUri(file))
+                    r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull().also { runCatching { r.release() } }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("share_quick_preview_dialog")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("share_quick_preview_close")
+                    ) {
+                        Icon(Icons.Rounded.Close, "Close preview")
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1.25f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF100C18)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isImage -> {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(FileUtils.bestReadableUri(file))
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = file.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        isVideo && videoThumb != null -> {
+                            Image(
+                                bitmap = videoThumb!!.asImageBitmap(),
+                                contentDescription = file.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        else -> {
+                            FileTypeBadgeIcon(file = file, size = 72.dp)
+                        }
+                    }
+                }
+                Text(
+                    text = "${ext.uppercase(Locale.ROOT).ifBlank { "FILE" }} · ${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (File(file.id).exists()) {
+                        TextButton(onClick = onOpenFull) {
+                            Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Open")
+                        }
+                    }
+                    Button(onClick = onDismiss) {
+                        Text("Close")
                     }
                 }
             }
@@ -516,9 +856,10 @@ private fun ReceiveTabContent(
     hotspotSsid: String,
     hotspotPassword: String,
     hotspotError: String?,
-    history: List<com.example.share.ShareTransferRecord>,
+    history: List<ShareTransferRecord>,
     onToggleHotspot: () -> Unit,
-    onPreviewPath: (String) -> Unit
+    onQuickPreview: (ShareTransferRecord) -> Unit,
+    onOpenFullPath: (String) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -602,21 +943,36 @@ private fun ReceiveTabContent(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPreviewPath(rec.savedPath) }
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = if (rec.incoming) Icons.Rounded.Download else Icons.Rounded.Upload,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
+                        // Left tap opens small quick preview dialog
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                                .clickable { onQuickPreview(rec) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (rec.incoming) Icons.Rounded.Download else Icons.Rounded.Upload,
+                                contentDescription = "Preview ${rec.fileName}",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        // Right side opens received file
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenFullPath(rec.savedPath) }
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
                             Text(rec.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 "${if (rec.incoming) "Received" else "Sent"} · ${FileUtils.formatFileSize(rec.sizeBytes)}",

@@ -23,6 +23,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -73,6 +76,8 @@ import com.example.media.AudioPlaybackController
 import com.example.media.AudioPlaybackState
 import com.example.ui.components.FolderPickerTransferDialog
 import com.example.ui.components.MediaFormats
+import com.example.ui.components.SafeFolderPinPromptDialog
+import com.example.ui.components.ThemeColorPickerDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -189,8 +194,10 @@ fun VioletFilesApp(
     var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
     var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
+    var pendingMoveToSafeFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingShareMethodFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingWifiShareIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showThemeColorPicker by remember { mutableStateOf(false) }
     var imageEditTarget by remember { mutableStateOf<ManagedFile?>(null) }
     var externalOpenedFile by remember { mutableStateOf<ManagedFile?>(null) }
     var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
@@ -444,7 +451,10 @@ fun VioletFilesApp(
         navController.navigate(ROUTE_EDITOR)
     }
 
-    VioletFilesTheme(themeMode = uiState.themeMode) {
+    VioletFilesTheme(
+        themeMode = uiState.themeMode,
+        customAccentArgb = uiState.customAccentArgb
+    ) {
         BackHandler(enabled = drawerState.isOpen) {
             scope.launch { drawerState.close() }
         }
@@ -747,6 +757,56 @@ fun VioletFilesApp(
                             }
 
                             Spacer(Modifier.height(10.dp))
+                            val activeSwatch = uiState.customAccentArgb?.let(::Color) ?: MaterialTheme.colorScheme.primary
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        scope.launch { drawerState.close() }
+                                        showThemeColorPicker = true
+                                    }
+                                    .testTag("drawer_theme_color_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Color Wheel & Theme",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (uiState.customAccentArgb != null) "Custom accent active" else "Default violet palette",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(activeSwatch)
+                                            .border(2.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
@@ -843,7 +903,8 @@ fun VioletFilesApp(
                             onConvertFile = ::navigateToConverter,
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
-                            onMoveSafe = viewModel::moveToSafeFolder,
+                            onMoveSafe = { file -> pendingMoveToSafeFiles = listOf(file) },
+                            onBatchMoveSafe = { files -> pendingMoveToSafeFiles = files },
                             onExportDownloads = viewModel::exportToDownloads,
                             onShareFile = ::shareFile,
                             onShareFiles = ::shareFiles,
@@ -912,7 +973,8 @@ fun VioletFilesApp(
                             },
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
-                            onMoveSafe = viewModel::moveToSafeFolder,
+                            onMoveSafe = { file -> pendingMoveToSafeFiles = listOf(file) },
+                            onMoveSafeFiles = { files -> pendingMoveToSafeFiles = files },
                             onExportDownloads = viewModel::exportToDownloads,
                             onShareFile = ::shareFile,
                             onShareFiles = ::shareFiles,
@@ -1309,6 +1371,7 @@ fun VioletFilesApp(
                                 },
                                 onCopyTo = { f -> pendingTransferDialog = listOf(f) to true },
                                 onMoveTo = { f -> pendingTransferDialog = listOf(f) to false },
+                                onMoveSafe = { f -> pendingMoveToSafeFiles = listOf(f) },
                                 onEditImage = { f -> imageEditTarget = f },
                                 listDirectories = viewModel::listInternalDirectoriesAsync,
                                 onCreateFolder = viewModel::createSubfolder,
@@ -1412,6 +1475,34 @@ fun VioletFilesApp(
                     )
                 },
                 onDismiss = { imageEditTarget = null }
+            )
+        }
+
+        pendingMoveToSafeFiles?.let { safeTargets ->
+            SafeFolderPinPromptDialog(
+                files = safeTargets,
+                hasSafePin = uiState.hasSafePin,
+                onVerifyPin = viewModel::unlockSafeFolder,
+                onSetupPinAndMove = { pin ->
+                    viewModel.setupSafePinAndMove(pin, safeTargets)
+                    pendingMoveToSafeFiles = null
+                },
+                onVerifiedMove = {
+                    viewModel.moveFilesToSafeFolder(safeTargets)
+                    pendingMoveToSafeFiles = null
+                },
+                onDismiss = { pendingMoveToSafeFiles = null }
+            )
+        }
+
+        if (showThemeColorPicker) {
+            ThemeColorPickerDialog(
+                currentAccentArgb = uiState.customAccentArgb,
+                onApply = { argb ->
+                    viewModel.setCustomAccentArgb(argb)
+                    showThemeColorPicker = false
+                },
+                onDismiss = { showThemeColorPicker = false }
             )
         }
     }

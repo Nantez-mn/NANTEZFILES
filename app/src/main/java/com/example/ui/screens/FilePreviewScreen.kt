@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
@@ -205,6 +206,7 @@ fun FilePreviewScreen(
     onDeleteAndExit: (ManagedFile) -> Unit,
     onCopyTo: (ManagedFile) -> Unit = {},
     onMoveTo: (ManagedFile) -> Unit = {},
+    onMoveSafe: (ManagedFile) -> Unit = {},
     onEditImage: (ManagedFile) -> Unit = {},
     onTogglePin: (ManagedFile) -> Unit = {},
     listDirectories: suspend (String) -> List<FolderItem> = { emptyList() },
@@ -777,6 +779,7 @@ fun FilePreviewScreen(
                             onOpenExternal = { onOpenExternal(file) },
                             onToggleStar = { onToggleStar(file) },
                             onDelete = { showDeleteConfirm = true },
+                            onMoveSafe = if (!file.isInSafeFolder) ({ onMoveSafe(file) }) else null,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1208,13 +1211,13 @@ fun FilePreviewScreen(
                 .testTag("preview_more_panel")
         ) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                tonalElevation = 8.dp,
-                shadowElevation = 10.dp,
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
                 modifier = Modifier
-                    .widthIn(min = 250.dp, max = 304.dp)
-                    .heightIn(max = 520.dp)
+                    .widthIn(min = 188.dp, max = 228.dp)
+                    .heightIn(max = 460.dp)
                     .pointerInput(menuExpanded) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
@@ -1238,25 +1241,25 @@ fun FilePreviewScreen(
                 Column(
                     modifier = Modifier
                         .verticalScroll(menuScrollState)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Controls & Export",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Options",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         IconButton(
                             onClick = { menuExpanded = false },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("preview_menu_close")
+                            modifier = Modifier.testTag("preview_menu_close")
                         ) {
                             Icon(Icons.Rounded.Close, "Close menu", modifier = Modifier.size(18.dp))
                         }
@@ -1442,6 +1445,17 @@ fun FilePreviewScreen(
                             onMoveTo(file)
                         }
                     )
+                    if (!file.isInSafeFolder) {
+                        PreviewMenuActionRow(
+                            icon = Icons.Rounded.Lock,
+                            label = "Move to Safe Folder",
+                            testTag = "preview_menu_move_safe",
+                            onClick = {
+                                menuExpanded = false
+                                onMoveSafe(file)
+                            }
+                        )
+                    }
                     PreviewMenuActionRow(
                         icon = Icons.Rounded.Download,
                         label = "Save to Downloads",
@@ -1605,16 +1619,16 @@ private fun PreviewMenuActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(icon, null, tint = if (tint == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.primary else tint, modifier = Modifier.size(20.dp))
+        Icon(icon, null, tint = if (tint == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.primary else tint, modifier = Modifier.size(18.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = tint,
             fontWeight = FontWeight.Medium,
             maxLines = 1,

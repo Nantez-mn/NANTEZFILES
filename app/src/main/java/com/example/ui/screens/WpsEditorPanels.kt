@@ -1348,7 +1348,14 @@ fun WordBlockEditorBody(
                                             else -> TextDecoration.None
                                         }
                                         val requester = remember(block.uid) { FocusRequester() }
-                                        focusRequesters[block.uid] = requester
+                                        androidx.compose.runtime.DisposableEffect(block.uid, requester) {
+                                            focusRequesters[block.uid] = requester
+                                            onDispose {
+                                                if (focusRequesters[block.uid] === requester) {
+                                                    focusRequesters.remove(block.uid)
+                                                }
+                                            }
+                                        }
                                         val fieldValue = safeTextValueFor(block.uid, block.text)
                                         val spanTransform = remember(block.spans) {
                                             buildInlineSpanVisualTransformation(block.spans)
@@ -1403,7 +1410,14 @@ fun WordBlockEditorBody(
                                         }
                                         val indentPad = (block.indentLevel * 18).dp
                                         val requester = remember(block.uid) { FocusRequester() }
-                                        focusRequesters[block.uid] = requester
+                                        androidx.compose.runtime.DisposableEffect(block.uid, requester) {
+                                            focusRequesters[block.uid] = requester
+                                            onDispose {
+                                                if (focusRequesters[block.uid] === requester) {
+                                                    focusRequesters.remove(block.uid)
+                                                }
+                                            }
+                                        }
                                         val fieldValue = safeTextValueFor(block.uid, block.text)
                                         val spanTransform = remember(block.spans) {
                                             buildInlineSpanVisualTransformation(block.spans)

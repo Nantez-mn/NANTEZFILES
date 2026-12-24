@@ -302,38 +302,50 @@ object OoxmlBuilders {
             val bodyList = document.getElementsByTagName("w:body")
             if (bodyList.length == 0) return blocks
             val bodyNode = bodyList.item(0)
+            parseDocxContainer(bodyNode, zip, relMap, blocks, includeImages)
+        }
+        return blocks
+    }
 
-            val children = bodyNode.childNodes
-            for (i in 0 until children.length) {
-                val child = children.item(i)
-                if (child.nodeType != Node.ELEMENT_NODE) continue
-                val el = child as Element
-                when (el.tagName) {
-                    "w:p" -> parseDocxParagraph(el, zip, relMap, blocks, includeImages)
-                    "w:tbl" -> {
-                        val rows = mutableListOf<List<String>>()
-                        val trList = el.getElementsByTagName("w:tr")
-                        for (r in 0 until trList.length) {
-                            val tr = trList.item(r) as? Element ?: continue
-                            val rowCells = mutableListOf<String>()
-                            val tcList = tr.getElementsByTagName("w:tc")
-                            for (c in 0 until tcList.length) {
-                                val tc = tcList.item(c) as? Element ?: continue
-                                val textBuilder = StringBuilder()
-                                val tList = tc.getElementsByTagName("w:t")
-                                for (t in 0 until tList.length) {
-                                    textBuilder.append(tList.item(t).textContent ?: "")
-                                }
-                                rowCells.add(textBuilder.toString().trim())
+    private fun parseDocxContainer(
+        container: Node,
+        zip: ZipFile,
+        relMap: Map<String, String>,
+        blocks: MutableList<DocxBlock>,
+        includeImages: Boolean
+    ) {
+        val children = container.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i)
+            if (child.nodeType != Node.ELEMENT_NODE) continue
+            val el = child as Element
+            when (el.tagName.substringAfter(':')) {
+                "p" -> parseDocxParagraph(el, zip, relMap, blocks, includeImages)
+                "tbl" -> {
+                    val rows = mutableListOf<List<String>>()
+                    val trList = el.getElementsByTagName("w:tr")
+                    for (r in 0 until trList.length) {
+                        val tr = trList.item(r) as? Element ?: continue
+                        val rowCells = mutableListOf<String>()
+                        val tcList = tr.getElementsByTagName("w:tc")
+                        for (c in 0 until tcList.length) {
+                            val tc = tcList.item(c) as? Element ?: continue
+                            val textBuilder = StringBuilder()
+                            val tList = tc.getElementsByTagName("w:t")
+                            for (t in 0 until tList.length) {
+                                textBuilder.append(tList.item(t).textContent ?: "")
                             }
-                            if (rowCells.isNotEmpty()) rows.add(rowCells)
+                            rowCells.add(textBuilder.toString().trim())
                         }
-                        if (rows.isNotEmpty()) blocks.add(DocxBlock.Table(rows))
+                        if (rowCells.isNotEmpty()) rows.add(rowCells)
                     }
+                    if (rows.isNotEmpty()) blocks.add(DocxBlock.Table(rows))
+                }
+                "sdt", "sdtContent", "customXml", "ins" -> {
+                    parseDocxContainer(el, zip, relMap, blocks, includeImages)
                 }
             }
         }
-        return blocks
     }
 
     private fun parseDocxParagraph(

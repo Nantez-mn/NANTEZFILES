@@ -519,34 +519,46 @@ object PdfEngine {
             }
         }
 
-        canvas.drawText("$title · Page $pageNum", MARGIN_H, PAGE_HEIGHT - 20f, footerPaint)
-        pdfDocument.finishPage(currentPage)
-        outputFile.outputStream().use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
+        try {
+            canvas.drawText("$title · Page $pageNum", MARGIN_H, PAGE_HEIGHT - 20f, footerPaint)
+            pdfDocument.finishPage(currentPage)
+            outputFile.parentFile?.mkdirs()
+            outputFile.outputStream().use { pdfDocument.writeTo(it) }
+        } finally {
+            runCatching { pdfDocument.close() }
+        }
     }
 
     fun writeImagesToPdf(imageFiles: List<File>, outputFile: File) {
         val pdfDocument = PdfDocument()
-        imageFiles.forEachIndexed { index, imgFile ->
-            val bmp = BitmapFactory.decodeFile(imgFile.absolutePath) ?: return@forEachIndexed
-            val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, index + 1).create()
-            val page = pdfDocument.startPage(pageInfo)
-            val canvas: Canvas = page.canvas
-            canvas.drawColor(Color.WHITE)
+        try {
+            imageFiles.forEachIndexed { index, imgFile ->
+                val bmp = BitmapFactory.decodeFile(imgFile.absolutePath) ?: return@forEachIndexed
+                if (bmp.width <= 0 || bmp.height <= 0) {
+                    bmp.recycle()
+                    return@forEachIndexed
+                }
+                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, index + 1).create()
+                val page = pdfDocument.startPage(pageInfo)
+                val canvas: Canvas = page.canvas
+                canvas.drawColor(Color.WHITE)
 
-            val availW = PAGE_WIDTH - 48f
-            val availH = PAGE_HEIGHT - 48f
-            val ratio = minOf(availW / bmp.width.toFloat(), availH / bmp.height.toFloat())
-            val drawW = bmp.width * ratio
-            val drawH = bmp.height * ratio
-            val left = (PAGE_WIDTH - drawW) / 2f
-            val top = (PAGE_HEIGHT - drawH) / 2f
-            canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), null)
-            bmp.recycle()
-            pdfDocument.finishPage(page)
+                val availW = PAGE_WIDTH - 48f
+                val availH = PAGE_HEIGHT - 48f
+                val ratio = minOf(availW / bmp.width.toFloat(), availH / bmp.height.toFloat())
+                val drawW = bmp.width * ratio
+                val drawH = bmp.height * ratio
+                val left = (PAGE_WIDTH - drawW) / 2f
+                val top = (PAGE_HEIGHT - drawH) / 2f
+                canvas.drawBitmap(bmp, null, RectF(left, top, left + drawW, top + drawH), null)
+                bmp.recycle()
+                pdfDocument.finishPage(page)
+            }
+            outputFile.parentFile?.mkdirs()
+            outputFile.outputStream().use { pdfDocument.writeTo(it) }
+        } finally {
+            runCatching { pdfDocument.close() }
         }
-        outputFile.outputStream().use { pdfDocument.writeTo(it) }
-        pdfDocument.close()
     }
 
     private fun decompressIfDeflate(bytes: ByteArray): String? {
