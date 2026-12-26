@@ -126,12 +126,18 @@ fun FileTypeBadgeIcon(
     val context = LocalContext.current
     val isImage = ext in IMAGE_EXTENSIONS
     val isVideo = ext in VIDEO_EXTENSIONS || file.category == FileCategory.VIDEOS
+    val targetPx = if (size >= 48.dp) 224 else 160
     val cacheKey = "${file.id}_${file.lastModified}"
-    var videoCover by remember(cacheKey) { mutableStateOf(if (isVideo) videoThumbCache.get(cacheKey) else null) }
+    var videoCover by remember(cacheKey, targetPx) {
+        mutableStateOf(
+            if (isVideo) videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= targetPx / 2 }
+            else null
+        )
+    }
 
-    LaunchedEffect(cacheKey, isVideo) {
-        if (isVideo && videoCover == null) {
-            videoCover = loadVideoCoverThumbnail(context, file, cacheKey, 128)
+    LaunchedEffect(cacheKey, isVideo, targetPx) {
+        if (isVideo && (videoCover == null || videoCover?.isRecycled == true)) {
+            videoCover = loadVideoCoverThumbnail(context, file, cacheKey, targetPx)
         }
     }
 
@@ -140,14 +146,15 @@ fun FileTypeBadgeIcon(
         shape = RoundedCornerShape(12.dp),
         color = accent.copy(alpha = 0.16f)
     ) {
+        val safeVideoCover = videoCover?.takeIf { !it.isRecycled }
         when {
             isImage -> {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(FileUtils.bestReadableUri(file))
-                        .size(128)
-                        .bitmapConfig(Bitmap.Config.RGB_565)
-                        .allowRgb565(true)
+                        .size(targetPx)
+                        .bitmapConfig(if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                        .allowRgb565(IS_CONSTRAINED_THUMB_DEVICE)
                         .crossfade(false)
                         .build(),
                     contentDescription = file.name,
@@ -155,12 +162,13 @@ fun FileTypeBadgeIcon(
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
                 )
             }
-            isVideo && videoCover != null -> {
+            isVideo && safeVideoCover != null -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Image(
-                        bitmap = videoCover!!.asImageBitmap(),
+                        bitmap = safeVideoCover.asImageBitmap(),
                         contentDescription = file.name,
                         contentScale = ContentScale.Crop,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
                     )
                     Box(
@@ -206,18 +214,30 @@ fun RecentCardPreview(
     val isImage = ext in IMAGE_EXTENSIONS
     val isVideo = ext in VIDEO_EXTENSIONS || file.category == FileCategory.VIDEOS
 
+    val targetDim = when {
+        compactThumb -> 288
+        IS_CONSTRAINED_THUMB_DEVICE -> 320
+        else -> 440
+    }
     val cacheKey = "${file.id}_${file.lastModified}"
-    var pdfPreview by remember(cacheKey) { mutableStateOf(pdfCoverCache.get(cacheKey)) }
-    var videoCover by remember(cacheKey) { mutableStateOf(if (isVideo) videoThumbCache.get(cacheKey) else null) }
+    var pdfPreview by remember(cacheKey) {
+        mutableStateOf(pdfCoverCache.get(cacheKey)?.takeIf { !it.isRecycled })
+    }
+    var videoCover by remember(cacheKey, targetDim) {
+        mutableStateOf(
+            if (isVideo) videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= (targetDim * 0.65f).toInt() }
+            else null
+        )
+    }
 
-    LaunchedEffect(cacheKey, ext, isVideo, compactThumb) {
-        if (ext == "pdf" && pdfPreview == null) {
+    LaunchedEffect(cacheKey, ext, isVideo, targetDim) {
+        if (ext == "pdf" && (pdfPreview == null || pdfPreview?.isRecycled == true)) {
             pdfPreview = withContext(Dispatchers.IO) {
-                pdfCoverCache.get(cacheKey)?.let { return@withContext it }
+                pdfCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
                 runCatching {
                     val pfd = openPdfDescriptor(context, file) ?: return@runCatching null
-                    val targetW = if (compactThumb) 140 else 200
-                    val targetH = if (compactThumb) 190 else 270
+                    val targetW = if (compactThumb) 200 else 280
+                    val targetH = if (compactThumb) 270 else 380
                     pfd.use { descriptor ->
                         PdfRenderer(descriptor).use { renderer ->
                             if (renderer.pageCount > 0) {
@@ -233,20 +253,22 @@ fun RecentCardPreview(
                     }
                 }.getOrNull()
             }
-        } else if (isVideo && videoCover == null) {
-            videoCover = loadVideoCoverThumbnail(context, file, cacheKey, if (compactThumb) 144 else 220)
+        } else if (isVideo && (videoCover == null || videoCover?.isRecycled == true || maxOf(videoCover!!.width, videoCover!!.height) < (targetDim * 0.65f).toInt())) {
+            videoCover = loadVideoCoverThumbnail(context, file, cacheKey, targetDim)
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        val safeVideoCover = videoCover?.takeIf { !it.isRecycled }
+        val safePdfPreview = pdfPreview?.takeIf { !it.isRecycled }
         when {
             isImage -> {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(FileUtils.bestReadableUri(file))
-                        .size(if (compactThumb) 160 else 280)
-                        .bitmapConfig(Bitmap.Config.RGB_565)
-                        .allowRgb565(true)
+                        .size(targetDim)
+                        .bitmapConfig(if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                        .allowRgb565(IS_CONSTRAINED_THUMB_DEVICE)
                         .crossfade(false)
                         .build(),
                     contentDescription = file.name,
@@ -254,12 +276,13 @@ fun RecentCardPreview(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            isVideo && videoCover != null -> {
+            isVideo && safeVideoCover != null -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Image(
-                        bitmap = videoCover!!.asImageBitmap(),
+                        bitmap = safeVideoCover.asImageBitmap(),
                         contentDescription = file.name,
                         contentScale = ContentScale.Crop,
+                        filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize()
                     )
                     Box(
@@ -288,11 +311,12 @@ fun RecentCardPreview(
                     }
                 }
             }
-            pdfPreview != null -> {
+            safePdfPreview != null -> {
                 Image(
-                    bitmap = pdfPreview!!.asImageBitmap(),
+                    bitmap = safePdfPreview.asImageBitmap(),
                     contentDescription = file.name,
                     contentScale = ContentScale.Crop,
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -341,13 +365,13 @@ fun RecentCardPreview(
 
 fun peekVideoCoverFromMemory(file: ManagedFile): Bitmap? {
     val cacheKey = "${file.id}_${file.lastModified}"
-    return videoThumbCache.get(cacheKey)
+    return videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled }
 }
 
 fun peekFullVideoCoverFromMemory(file: ManagedFile): Bitmap? {
     val cacheKey = "${file.id}_${file.lastModified}"
-    return fullVideoCoverCache.get(cacheKey)?.takeIf { maxOf(it.width, it.height) >= 320 }
-        ?: videoThumbCache.get(cacheKey)?.takeIf { maxOf(it.width, it.height) >= 320 }
+    return fullVideoCoverCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= 320 }
+        ?: videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= 320 }
 }
 
 fun trimThumbnailCaches(level: Int) {
@@ -368,7 +392,13 @@ fun trimThumbnailCaches(level: Int) {
 @Volatile
 private var thumbDirReady = false
 
-private fun diskThumbFile(context: Context, cacheKey: String): File {
+private fun resolutionBucket(maxDimPx: Int): Int = when {
+    maxDimPx <= 240 -> 240
+    maxDimPx <= 384 -> 384
+    else -> 480
+}
+
+private fun diskThumbFile(context: Context, cacheKey: String, maxDimPx: Int): File {
     val dir = File(context.cacheDir, "vthumbs")
     if (!thumbDirReady) {
         if (!dir.exists()) dir.mkdirs()
@@ -376,60 +406,71 @@ private fun diskThumbFile(context: Context, cacheKey: String): File {
     }
     val h1 = cacheKey.hashCode().toUInt().toString(16)
     val h2 = cacheKey.length.toString(16)
-    return File(dir, "vt_${h1}_${h2}.jpg")
+    val bucket = resolutionBucket(maxDimPx)
+    return File(dir, "vt_${h1}_${h2}_b${bucket}.jpg")
 }
 
 private fun decodeDiskThumb(thumbFile: File): Bitmap? {
     if (!thumbFile.exists() || thumbFile.length() <= 0L) return null
     val opts = BitmapFactory.Options().apply {
-        inPreferredConfig = Bitmap.Config.RGB_565
+        inPreferredConfig = if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         inDither = false
     }
     return runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath, opts) }.getOrNull()
+        ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
 }
 
 private fun saveDiskThumb(thumbFile: File, bitmap: Bitmap) {
+    if (bitmap.isRecycled) return
     runCatching {
         thumbFile.outputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 74, out)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
         }
     }
 }
 
 private fun isMostlyBlackFrame(bmp: Bitmap): Boolean {
+    if (bmp.isRecycled) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+        return false
+    }
     val w = bmp.width
     val h = bmp.height
     if (w < 4 || h < 4) return false
-    val xs = intArrayOf(w / 4, w / 2, (w * 3) / 4)
-    val ys = intArrayOf(h / 4, h / 2, (h * 3) / 4)
-    for (y in ys) {
-        for (x in xs) {
-            val px = bmp.getPixel(x, y)
-            val r = (px shr 16) and 0xFF
-            val g = (px shr 8) and 0xFF
-            val b = px and 0xFF
-            if (r > 18 || g > 18 || b > 18) return false
+    return runCatching {
+        val xs = intArrayOf(w / 4, w / 2, (w * 3) / 4)
+        val ys = intArrayOf(h / 4, h / 2, (h * 3) / 4)
+        for (y in ys) {
+            for (x in xs) {
+                val px = bmp.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r > 18 || g > 18 || b > 18) return@runCatching false
+            }
         }
-    }
-    return true
+        true
+    }.getOrDefault(false)
 }
 
 suspend fun loadVideoCoverThumbnail(
     context: Context,
     file: ManagedFile,
     cacheKey: String = "${file.id}_${file.lastModified}",
-    maxDimPx: Int = 200,
+    maxDimPx: Int = 384,
     forFullscreen: Boolean = false
 ): Bitmap? = withContext(Dispatchers.IO) {
     if (file.sizeBytes <= 0L) return@withContext null
+    val minAcceptDim = (maxDimPx * 0.65f).toInt().coerceAtLeast(96)
     if (forFullscreen) {
-        fullVideoCoverCache.get(cacheKey)?.let { return@withContext it }
+        fullVideoCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
     } else {
-        videoThumbCache.get(cacheKey)?.let { return@withContext it }
+        videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= minAcceptDim }?.let { return@withContext it }
     }
 
-    // Fast path 1: small RGB_565 JPEG on internal cache for grid thumbnails
-    val thumbFile = diskThumbFile(context, cacheKey)
+    val bucketDim = resolutionBucket(maxDimPx)
+    // Fast path 1: resolution-matched JPEG on internal cache for crisp grid thumbnails
+    val thumbFile = diskThumbFile(context, cacheKey, bucketDim)
     if (!forFullscreen) {
         decodeDiskThumb(thumbFile)?.let { cachedBmp ->
             videoThumbCache.put(cacheKey, cachedBmp)
@@ -440,9 +481,9 @@ suspend fun loadVideoCoverThumbnail(
     thumbSemaphore.withPermit {
         coroutineContext.ensureActive()
         if (forFullscreen) {
-            fullVideoCoverCache.get(cacheKey)?.let { return@withPermit it }
+            fullVideoCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
         } else {
-            videoThumbCache.get(cacheKey)?.let { return@withPermit it }
+            videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= minAcceptDim }?.let { return@withPermit it }
             decodeDiskThumb(thumbFile)?.let { cachedBmp ->
                 videoThumbCache.put(cacheKey, cachedBmp)
                 return@withPermit cachedBmp
@@ -450,6 +491,7 @@ suspend fun loadVideoCoverThumbnail(
         }
 
         val diskFileObj = FileUtils.resolveExistingLocalFile(file)
+        val reqDim = if (forFullscreen) maxDimPx.coerceAtLeast(480) else bucketDim
 
         // Fast path 2 (Android 10+): System cached video thumbnail / ThumbnailUtils
         var raw: Bitmap? = null
@@ -463,20 +505,27 @@ suspend fun loadVideoCoverThumbnail(
                 raw = runCatching {
                     context.contentResolver.loadThumbnail(
                         Uri.parse(contentUriStr),
-                        Size(maxDimPx, maxDimPx),
+                        Size(reqDim, reqDim),
                         null
                     )
                 }.getOrNull()
             }
             if (raw == null && diskFileObj != null) {
                 raw = runCatching {
-                    ThumbnailUtils.createVideoThumbnail(diskFileObj, Size(maxDimPx, maxDimPx), null)
+                    ThumbnailUtils.createVideoThumbnail(diskFileObj, Size(reqDim, reqDim), null)
                 }.getOrNull()
             }
         }
 
+        // Convert HARDWARE bitmap immediately if returned by MediaStore so scaling/saving never crashes
+        if (raw != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+            val targetCfg = if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            val swCopy = runCatching { raw.copy(targetCfg, false) }.getOrNull()
+            raw = swCopy
+        }
+
         // Fast path 3: MediaMetadataRetriever with frame 0 sync keyframe first (fastest seek)
-        if (raw == null) {
+        if (raw == null || raw.isRecycled) {
             val retriever = MediaMetadataRetriever()
             try {
                 var opened = false
@@ -512,12 +561,12 @@ suspend fun loadVideoCoverThumbnail(
                             retriever.getScaledFrameAtTime(
                                 0L,
                                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                maxDimPx,
-                                maxDimPx
+                                reqDim,
+                                reqDim
                             )
                         }.getOrNull()
                     } else {
-                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        runCatching { retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
                     }
 
                     raw = if (zeroFrame != null && !isMostlyBlackFrame(zeroFrame)) {
@@ -528,15 +577,15 @@ suspend fun loadVideoCoverThumbnail(
                                 retriever.getScaledFrameAtTime(
                                     1_000_000L,
                                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                    maxDimPx,
-                                    maxDimPx
+                                    reqDim,
+                                    reqDim
                                 )
                             }.getOrNull()
                         } else {
-                            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            runCatching { retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
                         }
                         if (oneSecFrame != null) {
-                            if (zeroFrame != null && zeroFrame !== oneSecFrame) zeroFrame.recycle()
+                            if (zeroFrame != null && zeroFrame !== oneSecFrame && !zeroFrame.isRecycled) zeroFrame.recycle()
                             oneSecFrame
                         } else {
                             zeroFrame
@@ -550,32 +599,35 @@ suspend fun loadVideoCoverThumbnail(
             }
         }
 
-        if (raw != null) {
-            val maxSide = maxOf(raw.width, raw.height).coerceAtLeast(1)
-            val scaled = if (maxSide > maxDimPx) {
-                val scale = maxDimPx.toFloat() / maxSide.toFloat()
-                val w = (raw.width * scale).toInt().coerceAtLeast(1)
-                val h = (raw.height * scale).toInt().coerceAtLeast(1)
-                Bitmap.createScaledBitmap(raw, w, h, true).also {
-                    if (it !== raw) raw.recycle()
-                }
+        val usableRaw = raw?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        if (usableRaw != null) {
+            val maxSide = maxOf(usableRaw.width, usableRaw.height).coerceAtLeast(1)
+            val scaled = if (maxSide > reqDim) {
+                val scale = reqDim.toFloat() / maxSide.toFloat()
+                val w = (usableRaw.width * scale).toInt().coerceAtLeast(1)
+                val h = (usableRaw.height * scale).toInt().coerceAtLeast(1)
+                runCatching { Bitmap.createScaledBitmap(usableRaw, w, h, true) }.getOrNull()?.also {
+                    if (it !== usableRaw && !usableRaw.isRecycled) usableRaw.recycle()
+                } ?: usableRaw
             } else {
-                raw
+                usableRaw
             }
-            val lowRamBmp = if (scaled.config != Bitmap.Config.RGB_565) {
-                scaled.copy(Bitmap.Config.RGB_565, false)?.also {
-                    if (it !== scaled) scaled.recycle()
+            val desiredConfig = if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            val finalBmp = if (scaled.config != desiredConfig && !scaled.isRecycled) {
+                runCatching { scaled.copy(desiredConfig, false) }.getOrNull()?.also {
+                    if (it !== scaled && !scaled.isRecycled) scaled.recycle()
                 } ?: scaled
             } else {
                 scaled
             }
+            if (finalBmp.isRecycled) return@withPermit null
             if (forFullscreen) {
-                fullVideoCoverCache.put(cacheKey, lowRamBmp)
+                fullVideoCoverCache.put(cacheKey, finalBmp)
             } else {
-                videoThumbCache.put(cacheKey, lowRamBmp)
-                saveDiskThumb(thumbFile, lowRamBmp)
+                videoThumbCache.put(cacheKey, finalBmp)
+                saveDiskThumb(thumbFile, finalBmp)
             }
-            lowRamBmp
+            finalBmp
         } else {
             null
         }
@@ -601,24 +653,29 @@ private fun openPdfDescriptor(context: Context, file: ManagedFile): ParcelFileDe
     return null
 }
 
+private val MAX_HEAP_KB: Int = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(32_768)
+
 private val IS_CONSTRAINED_THUMB_DEVICE: Boolean =
     Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L ||
         Runtime.getRuntime().availableProcessors() <= 4
 
-private val MAX_PDF_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 256 else 512
-private val MAX_VIDEO_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 512 else 1024
-private val MAX_FULL_VIDEO_CACHE_KB: Int = if (IS_CONSTRAINED_THUMB_DEVICE) 1024 else 2048
+private val MAX_PDF_CACHE_KB: Int = (MAX_HEAP_KB / 32).coerceIn(1024, 6144)
+private val MAX_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 12).coerceIn(2048, 16384)
+private val MAX_FULL_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 24).coerceIn(2048, 8192)
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
-    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    override fun sizeOf(key: String, value: Bitmap): Int =
+        if (value.isRecycled) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
 private val videoThumbCache = object : LruCache<String, Bitmap>(MAX_VIDEO_CACHE_KB) {
-    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    override fun sizeOf(key: String, value: Bitmap): Int =
+        if (value.isRecycled) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
 private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VIDEO_CACHE_KB) {
-    override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    override fun sizeOf(key: String, value: Bitmap): Int =
+        if (value.isRecycled) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
 private val thumbSemaphore = Semaphore(if (IS_CONSTRAINED_THUMB_DEVICE) 1 else 2)

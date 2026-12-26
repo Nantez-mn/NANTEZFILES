@@ -1203,6 +1203,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         if (files.isEmpty()) return
         viewModelScope.launch {
             val ids = files.map { it.id }.toSet()
+            AudioPlaybackController.stopIfDeleted(ids)
             var movedCount = 0
             var lastErr: String? = null
             for (file in files) {
@@ -1225,6 +1226,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             prefsRepo.setSafePin(pin)
             _isSafeUnlocked.value = true
             val ids = files.map { it.id }.toSet()
+            AudioPlaybackController.stopIfDeleted(ids)
             var movedCount = 0
             for (file in files) {
                 if (!file.isInSafeFolder) {

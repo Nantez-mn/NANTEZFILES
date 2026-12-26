@@ -106,6 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -134,6 +135,7 @@ import com.example.ui.components.MediaFormats
 import com.example.ui.components.NowPlayingDots4x5
 import com.example.ui.components.RecentCardPreview
 import com.example.ui.components.RenameFileDialog
+import com.example.ui.components.loadVideoCoverThumbnail
 import com.example.util.FileUtils
 
 sealed interface BrowserScope {
@@ -280,7 +282,7 @@ fun FileBrowserScreen(
                 }
             }
         }
-        FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
+        FilesViewModel.sortFiles(raw.distinctBy { it.id }, currentSortOption, uiState.randomSeed)
     }
 
     val docTypeCounts = remember(baseFiles, isDocumentCategoryScreen) {
@@ -790,7 +792,7 @@ fun FileBrowserScreen(
                     prevSortKey = currentSortOption.name
                     savedAllScrollIndex = 0
                     savedAllScrollOffset = 0
-                    listState.scrollToItem(0, 0)
+                    runCatching { listState.scrollToItem(0, 0) }
                 }
             }
 
@@ -799,7 +801,7 @@ fun FileBrowserScreen(
                     prevDocTypeKey = selectedDocType
                     savedAllScrollIndex = 0
                     savedAllScrollOffset = 0
-                    listState.scrollToItem(0, 0)
+                    runCatching { listState.scrollToItem(0, 0) }
                 }
             }
 
@@ -811,9 +813,39 @@ fun FileBrowserScreen(
                     }
                     prevFolderChip = selectedFolderCategory
                     if (selectedFolderCategory == "All") {
-                        listState.scrollToItem(savedAllScrollIndex.coerceAtLeast(0), savedAllScrollOffset.coerceAtLeast(0))
+                        val maxIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        runCatching {
+                            listState.scrollToItem(
+                                savedAllScrollIndex.coerceIn(0, maxIdx),
+                                savedAllScrollOffset.coerceAtLeast(0)
+                            )
+                        }
                     } else {
-                        listState.scrollToItem(0, 0)
+                        runCatching { listState.scrollToItem(0, 0) }
+                    }
+                }
+            }
+
+            if (isVideoCategoryScreen) {
+                val preloadContext = LocalContext.current
+                val firstVisibleRow by remember {
+                    derivedStateOf { listState.firstVisibleItemIndex }
+                }
+                LaunchedEffect(displayedFiles, isGridView, gridColumns, firstVisibleRow) {
+                    val startFileIdx = (if (isGridView) firstVisibleRow * gridColumns else firstVisibleRow)
+                        .coerceAtLeast(0)
+                    val endFileIdx = (startFileIdx + 12).coerceAtMost(displayedFiles.size)
+                    for (i in startFileIdx until endFileIdx) {
+                        val v = displayedFiles[i]
+                        runCatching {
+                            loadVideoCoverThumbnail(
+                                context = preloadContext,
+                                file = v,
+                                cacheKey = "${v.id}_${v.lastModified}",
+                                maxDimPx = 440,
+                                forFullscreen = false
+                            )
+                        }
                     }
                 }
             }
@@ -1128,7 +1160,7 @@ fun FileBrowserScreen(
             } else if (isGridView) {
                 items(
                     items = chunkedGridRows,
-                    key = { row -> row.joinToString("|") { it.id } },
+                    key = { row -> row.joinToString("\u0000") { it.id } },
                     contentType = { "grid_row" }
                 ) { rowFiles ->
                     Row(
@@ -1787,7 +1819,8 @@ private fun FastScrollEdgeBar(
     LaunchedEffect(listState) {
         pendingScrollIndex.collectLatest { idx ->
             if (idx != null) {
-                listState.scrollToItem(idx, 0)
+                val maxIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                runCatching { listState.scrollToItem(idx.coerceIn(0, maxIdx), 0) }
             }
         }
     }

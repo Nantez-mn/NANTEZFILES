@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,12 +37,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
@@ -50,6 +57,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -741,18 +750,44 @@ private fun ShareQuickPreviewDialog(
     val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
     val isVideo = MediaFormats.isVideo(file)
     var videoThumb by remember(file.id) { mutableStateOf<Bitmap?>(null) }
+    var videoReady by remember(file.id) { mutableStateOf(false) }
+    var videoPlaying by remember(file.id) { mutableStateOf(true) }
+    var videoMuted by remember(file.id) { mutableStateOf(false) }
+    var videoError by remember(file.id) { mutableStateOf<String?>(null) }
+    var videoAspect by remember(file.id) { mutableStateOf(16f / 9f) }
+    var videoViewRef by remember(file.id) { mutableStateOf<VideoView?>(null) }
+    var mediaPlayerRef by remember(file.id) { mutableStateOf<MediaPlayer?>(null) }
+
+    val playableUri = remember(file.id, file.uriString, file.mediaContentUri) {
+        val local = FileUtils.resolveExistingLocalFile(file)
+        when {
+            local != null && local.exists() -> Uri.fromFile(local)
+            file.mediaContentUri.startsWith("content://") -> Uri.parse(file.mediaContentUri)
+            else -> FileUtils.bestReadableUri(file)
+        }
+    }
 
     LaunchedEffect(file.id) {
         if (isVideo) {
             videoThumb = withContext(Dispatchers.IO) {
                 val r = MediaMetadataRetriever()
                 runCatching {
-                    val path = file.uriString.removePrefix("file://")
+                    val path = FileUtils.resolveExistingLocalFile(file)?.absolutePath
+                        ?: file.uriString.removePrefix("file://")
                     if (File(path).exists()) r.setDataSource(path)
-                    else r.setDataSource(context, FileUtils.bestReadableUri(file))
-                    r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    else r.setDataSource(context, playableUri)
+                    r.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: r.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 }.getOrNull().also { runCatching { r.release() } }
             }
+        }
+    }
+
+    DisposableEffect(file.id) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef = null
+            mediaPlayerRef = null
         }
     }
 
@@ -792,9 +827,19 @@ private fun ShareQuickPreviewDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1.25f)
+                        .aspectRatio(if (isVideo) videoAspect.coerceIn(0.6f, 2.0f) else 1.25f)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF100C18)),
+                        .background(Color(0xFF100C18))
+                        .clickable(enabled = isVideo && videoError == null) {
+                            val vv = videoViewRef ?: return@clickable
+                            if (vv.isPlaying) {
+                                runCatching { vv.pause() }
+                                videoPlaying = false
+                            } else {
+                                runCatching { vv.start() }
+                                videoPlaying = true
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     when {
@@ -809,13 +854,145 @@ private fun ShareQuickPreviewDialog(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        isVideo && videoThumb != null -> {
-                            Image(
-                                bitmap = videoThumb!!.asImageBitmap(),
-                                contentDescription = file.name,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        isVideo -> {
+                            if (videoError == null) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        VideoView(ctx).apply {
+                                            setZOrderMediaOverlay(true)
+                                            setOnPreparedListener { mp ->
+                                                mediaPlayerRef = mp
+                                                mp.isLooping = true
+                                                val vol = if (videoMuted) 0f else 1f
+                                                runCatching { mp.setVolume(vol, vol) }
+                                                if (mp.videoWidth > 0 && mp.videoHeight > 0) {
+                                                    videoAspect = mp.videoWidth.toFloat() / mp.videoHeight.toFloat()
+                                                }
+                                                videoReady = true
+                                                if (videoPlaying) {
+                                                    runCatching { start() }
+                                                }
+                                            }
+                                            setOnInfoListener { _, what, _ ->
+                                                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                                    videoReady = true
+                                                }
+                                                false
+                                            }
+                                            setOnErrorListener { _, _, _ ->
+                                                videoError = "Preview codec not supported — tap Open"
+                                                true
+                                            }
+                                            runCatching {
+                                                setVideoURI(playableUri)
+                                                start()
+                                            }.onFailure {
+                                                videoError = "Unable to play video preview"
+                                            }
+                                            videoViewRef = this
+                                        }
+                                    },
+                                    update = { vv ->
+                                        videoViewRef = vv
+                                        val vol = if (videoMuted) 0f else 1f
+                                        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("share_quick_preview_video")
+                                )
+                            }
+
+                            val safeThumb = videoThumb?.takeIf { !it.isRecycled }
+                            if ((!videoReady || videoError != null) && safeThumb != null) {
+                                Image(
+                                    bitmap = safeThumb.asImageBitmap(),
+                                    contentDescription = file.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            if (!videoReady && videoError == null) {
+                                CircularProgressIndicator(
+                                    color = Color(0xFFCBB2FF),
+                                    modifier = Modifier.size(30.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                            } else if (videoError != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0xBB161124),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = videoError ?: "Unable to preview",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            } else if (!videoPlaying) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x99120D1F)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+
+                            if (videoError == null) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xAA161124)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                val vv = videoViewRef ?: return@IconButton
+                                                if (vv.isPlaying) {
+                                                    runCatching { vv.pause() }
+                                                    videoPlaying = false
+                                                } else {
+                                                    runCatching { vv.start() }
+                                                    videoPlaying = true
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (videoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                contentDescription = if (videoPlaying) "Pause" else "Play",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xAA161124)
+                                    ) {
+                                        IconButton(onClick = { videoMuted = !videoMuted }) {
+                                            Icon(
+                                                imageVector = if (videoMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                                contentDescription = if (videoMuted) "Unmute" else "Mute",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         else -> {
                             FileTypeBadgeIcon(file = file, size = 72.dp)

@@ -764,8 +764,9 @@ class FileRepository(
             }
         }
 
-        if (foundEntity != null) {
-            cachedFileDao.upsert(foundEntity!!)
+        val entityToUpsert = foundEntity
+        if (entityToUpsert != null) {
+            cachedFileDao.upsert(entityToUpsert)
         } else {
             // Item no longer exists in MediaStore -> remove just this item!
             cachedFileDao.deleteByMediaUri(uriStr)
@@ -905,9 +906,22 @@ class FileRepository(
     suspend fun moveToSafeFolder(file: ManagedFile): Result<ManagedFile> = withContext(Dispatchers.IO) {
         runCatching {
             val destFile = uniqueTargetFile(safeVaultDir, file.name)
-            openInputStream(file)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
+            val copyBuf = ByteArray(64 * 1024)
+            var copiedBytes = 0L
+            openInputStream(file)?.buffered(copyBuf.size)?.use { input ->
+                destFile.outputStream().buffered(copyBuf.size).use { output ->
+                    while (true) {
+                        val n = input.read(copyBuf)
+                        if (n <= 0) break
+                        output.write(copyBuf, 0, n)
+                        copiedBytes += n
+                    }
+                }
             } ?: error("Cannot read source file")
+            if (!destFile.exists() || (file.sizeBytes > 0L && copiedBytes == 0L)) {
+                runCatching { destFile.delete() }
+                error("Failed to copy file into Safe Folder")
+            }
 
             deletePhysicalFile(file)
             cachedFileDao.deleteById(file.id)
@@ -950,9 +964,22 @@ class FileRepository(
             val destDir = File(baseRoot, targetSubfolder).apply { mkdirs() }
             val destFile = uniqueTargetFile(destDir, file.name)
 
-            openInputStream(file)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
+            val copyBuf = ByteArray(64 * 1024)
+            var copiedBytes = 0L
+            openInputStream(file)?.buffered(copyBuf.size)?.use { input ->
+                destFile.outputStream().buffered(copyBuf.size).use { output ->
+                    while (true) {
+                        val n = input.read(copyBuf)
+                        if (n <= 0) break
+                        output.write(copyBuf, 0, n)
+                        copiedBytes += n
+                    }
+                }
             } ?: error("Cannot read safe file")
+            if (!destFile.exists() || (file.sizeBytes > 0L && copiedBytes == 0L)) {
+                runCatching { destFile.delete() }
+                error("Failed to restore file from Safe Folder")
+            }
 
             deletePhysicalFile(file)
             cachedFileDao.deleteById(file.id)

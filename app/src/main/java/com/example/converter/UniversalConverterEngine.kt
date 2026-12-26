@@ -70,17 +70,25 @@ class UniversalConverterEngine(
                     }
                     val safeFolderName = sanitizeArchiveFolderName(baseName)
                     val destFolder = fileRepository.uniqueTargetFile(outDir, safeFolderName)
-                    if (!destFolder.exists() && !destFolder.mkdirs()) {
+                    val actualDir = if (destFolder.exists() || destFolder.mkdirs()) {
+                        destFolder
+                    } else {
                         val fallbackDir = fileRepository.uniqueTargetFile(fileRepository.convertedDir, safeFolderName)
                         check(fallbackDir.exists() || fallbackDir.mkdirs()) {
                             "Unable to create extraction folder. Check storage permission or choose another folder."
                         }
-                        val extracted = extractArchive(localSource, srcExt, fallbackDir, onProgress)
-                        ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${fallbackDir.name}")
-                    } else {
-                        val extracted = extractArchive(localSource, srcExt, destFolder, onProgress)
-                        ConversionResult(extracted, "Extracted ${extracted.size} file(s) into ${destFolder.name}")
+                        fallbackDir
                     }
+                    val outcome = extractArchiveDetailed(localSource, srcExt, actualDir, onProgress)
+                    val summaryMsg = buildString {
+                        append("Extracted ${outcome.files.size} file(s) into ${actualDir.name}")
+                        if (outcome.skippedCount > 0) {
+                            append(" (${outcome.skippedCount} skipped")
+                            outcome.firstSkipReason?.let { append(": $it") }
+                            append(")")
+                        }
+                    }
+                    ConversionResult(outcome.files, summaryMsg)
                 }
                 ConversionFormat.ZIP -> {
                     val zipOut = fileRepository.uniqueTargetFile(outDir, "$baseName.zip")
@@ -735,20 +743,39 @@ class UniversalConverterEngine(
         }
     }
 
-    private fun extractArchive(
+    private data class ExtractOutcome(
+        val files: List<File>,
+        val skippedCount: Int = 0,
+        val firstSkipReason: String? = null
+    )
+
+    private fun extractArchiveDetailed(
         archiveFile: File,
         ext: String,
         destDir: File,
         onProgress: (Float, String) -> Unit
-    ): List<File> {
+    ): ExtractOutcome {
         val lowerExt = ext.lowercase()
-        val magic = peekMagicBytes(archiveFile, 4)
+        val magic = peekMagicBytes(archiveFile, 8)
         val hasGzipMagic = magic.size >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
         val hasZipMagic = magic.size >= 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte()
+        val hasRarMagic = magic.size >= 4 && magic[0] == 0x52.toByte() && magic[1] == 0x61.toByte() &&
+            magic[2] == 0x72.toByte() && magic[3] == 0x21.toByte()
+        val has7zMagic = magic.size >= 6 && magic[0] == 0x37.toByte() && magic[1] == 0x7A.toByte() &&
+            magic[2] == 0xBC.toByte() && magic[3] == 0xAF.toByte() &&
+            magic[4] == 0x27.toByte() && magic[5] == 0x1C.toByte()
+
+        if (hasRarMagic || (!hasZipMagic && !hasGzipMagic && lowerExt == "rar")) {
+            throw IllegalStateException("RAR archives require a dedicated RAR extractor. Please convert or re-pack as ZIP/GZ.")
+        }
+        if (has7zMagic || (!hasZipMagic && !hasGzipMagic && lowerExt == "7z")) {
+            throw IllegalStateException("7z archives are not supported directly yet. Please re-pack as ZIP/GZ.")
+        }
+
         return when {
             hasGzipMagic || (!hasZipMagic && lowerExt in setOf("gz", "gzip", "tgz")) ->
-                extractGzipArchive(archiveFile, destDir, onProgress)
-            else -> unzipArchive(archiveFile, destDir, onProgress)
+                ExtractOutcome(extractGzipArchive(archiveFile, destDir, onProgress))
+            else -> unzipArchiveDetailed(archiveFile, destDir, onProgress)
         }
     }
 
@@ -846,11 +873,11 @@ class UniversalConverterEngine(
         }
     }
 
-    private fun unzipArchive(
+    private fun unzipArchiveDetailed(
         zipFile: File,
         destDir: File,
         onProgress: (Float, String) -> Unit
-    ): List<File> {
+    ): ExtractOutcome {
         check(destDir.exists() || destDir.mkdirs()) {
             "Unable to create extraction folder: ${destDir.name}"
         }
@@ -858,50 +885,78 @@ class UniversalConverterEngine(
         val canonicalRootWithSep = canonicalBase.trimEnd(File.separatorChar) + File.separator
         val buf = ByteArray(ARCHIVE_BUFFER_SIZE)
 
-        // Primary path: ZipFile reads the Central Directory (handles GitHub Actions upload-artifact@v4,
-        // ZIP64, STORED+data-descriptors, and gives accurate entry progress).
-        val zipFileResult = runCatching {
+        // Primary path: ZipFile reads Central Directory (best for ZIP64, GitHub artifacts, large APKs)
+        val primary = runCatching {
             extractWithZipFile(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.UTF_8, onProgress)
         }
-        if (zipFileResult.isSuccess) {
-            onProgress(1f, "Done")
-            return zipFileResult.getOrThrow()
-        }
-
-        // Fallback 1: ZipFile with ISO-8859-1 charset (fixes legacy / malformed UTF-8 filenames)
-        val firstErr = zipFileResult.exceptionOrNull()
-        if (firstErr is IllegalArgumentException) {
-            val latinResult = runCatching {
-                extractWithZipFile(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.ISO_8859_1, onProgress)
-            }
-            if (latinResult.isSuccess) {
+        if (primary.isSuccess) {
+            val out = primary.getOrThrow()
+            if (out.files.isNotEmpty() || out.skippedCount == 0) {
                 onProgress(1f, "Done")
-                return latinResult.getOrThrow()
+                return out
             }
         }
 
-        // Fallback 2: Buffered streaming ZipInputStream (handles streamed/partial archives missing END header)
-        val streamResult = runCatching {
+        // Fallback 1: ZipFile with ISO-8859-1 charset (fixes legacy Windows/non-UTF-8 entry names)
+        val firstErr = primary.exceptionOrNull()
+        val latin = runCatching {
+            extractWithZipFile(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.ISO_8859_1, onProgress)
+        }
+        if (latin.isSuccess) {
+            val out = latin.getOrThrow()
+            if (out.files.isNotEmpty() || out.skippedCount == 0) {
+                onProgress(1f, "Done")
+                return out
+            }
+        }
+
+        // Fallback 2: Streaming ZipInputStream (handles streamed/partial archives missing END header)
+        val streamUtf8 = runCatching {
             extractWithZipInputStream(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.UTF_8, onProgress)
         }
-        if (streamResult.isSuccess) {
-            onProgress(1f, "Done")
-            return streamResult.getOrThrow()
+        if (streamUtf8.isSuccess) {
+            val out = streamUtf8.getOrThrow()
+            if (out.files.isNotEmpty()) {
+                onProgress(1f, "Done")
+                return out
+            }
         }
 
-        val streamLatinResult = runCatching {
+        val streamLatin = runCatching {
             extractWithZipInputStream(zipFile, destDir, canonicalBase, canonicalRootWithSep, buf, Charsets.ISO_8859_1, onProgress)
         }
-        if (streamLatinResult.isSuccess) {
-            onProgress(1f, "Done")
-            return streamLatinResult.getOrThrow()
+        if (streamLatin.isSuccess) {
+            val out = streamLatin.getOrThrow()
+            if (out.files.isNotEmpty()) {
+                onProgress(1f, "Done")
+                return out
+            }
         }
 
-        val reason = streamLatinResult.exceptionOrNull()?.message
-            ?: streamResult.exceptionOrNull()?.message
+        val reason = primary.getOrNull()?.firstSkipReason
+            ?: streamLatin.exceptionOrNull()?.message
+            ?: streamUtf8.exceptionOrNull()?.message
+            ?: latin.exceptionOrNull()?.message
             ?: firstErr?.message
-            ?: "Corrupted or unsupported archive"
-        throw IllegalStateException("Could not unzip ${zipFile.name}: $reason. If downloaded from GitHub/browser, wait for the download to finish or re-download it.")
+            ?: "Corrupted, encrypted, or unsupported archive"
+        throw IllegalStateException("Could not unzip ${zipFile.name}: $reason")
+    }
+
+    private fun detectCommonTopWrapperFolder(rawPaths: List<String>, archiveFolderName: String): String? {
+        val cleaned = rawPaths
+            .map { normalizeArchiveEntryPath(it) }
+            .filter { it.isNotBlank() && !it.startsWith("__MACOSX/") }
+        if (cleaned.size < 2) return null
+        val firstSegments = cleaned.mapNotNull { p ->
+            val slash = p.indexOf('/')
+            if (slash > 0) p.substring(0, slash) else null
+        }.toSet()
+        if (firstSegments.size != 1) return null
+        val onlyRoot = firstSegments.first()
+        val allInside = cleaned.all { it == onlyRoot || it.startsWith("$onlyRoot/") }
+        if (!allInside) return null
+        // Flatten redundant wrapper when it matches the destination folder name (like Phoenix)
+        return if (onlyRoot.equals(archiveFolderName, ignoreCase = true)) "$onlyRoot/" else null
     }
 
     private fun extractWithZipFile(
@@ -912,40 +967,82 @@ class UniversalConverterEngine(
         buf: ByteArray,
         charset: Charset,
         onProgress: (Float, String) -> Unit
-    ): List<File> {
+    ): ExtractOutcome {
         val outFiles = mutableListOf<File>()
+        var skipped = 0
+        var firstSkipReason: String? = null
         val zip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipFile(zipFile, charset) else ZipFile(zipFile)
         zip.use { zf ->
             val entries = zf.entries().toList()
+            val stripPrefix = detectCommonTopWrapperFolder(entries.map { it.name }, destDir.name)
             val total = entries.size.coerceAtLeast(1)
             entries.forEachIndexed { idx, entry ->
-                val cleanName = normalizeArchiveEntryPath(entry.name)
-                if (cleanName.isBlank()) return@forEachIndexed
-                val target = File(destDir, cleanName)
-                val targetCanonical = target.canonicalPath
-                require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
-                    "Blocked unsafe zip path: ${entry.name}"
-                }
-                if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
-                    target.mkdirs()
-                } else {
-                    target.parentFile?.let { p -> if (!p.exists()) p.mkdirs() }
-                    BufferedInputStream(zf.getInputStream(entry), ARCHIVE_BUFFER_SIZE).use { input ->
-                        BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
+                try {
+                    val normalizedRaw = normalizeArchiveEntryPath(entry.name)
+                    if (normalizedRaw.isBlank() || normalizedRaw.startsWith("__MACOSX/")) return@forEachIndexed
+                    val stripped = if (stripPrefix != null && normalizedRaw.startsWith(stripPrefix)) {
+                        normalizedRaw.removePrefix(stripPrefix)
+                    } else {
+                        normalizedRaw
+                    }
+                    val safeRelative = sanitizeRelativeEntryPath(stripped)
+                    if (safeRelative.isBlank()) return@forEachIndexed
+                    val target = File(destDir, safeRelative)
+                    val targetCanonical = target.canonicalPath
+                    require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
+                        "Unsafe path skipped"
+                    }
+                    if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
+                        if (target.exists() && target.isFile) {
+                            skipped++
+                            if (firstSkipReason == null) firstSkipReason = "name conflict for folder ${target.name}"
+                        } else {
+                            target.mkdirs()
+                        }
+                    } else {
+                        target.parentFile?.let { p ->
+                            if (p.exists() && p.isFile) {
+                                p.delete()
+                            }
+                            if (!p.exists()) p.mkdirs()
+                        }
+                        if (target.exists() && target.isDirectory) {
+                            skipped++
+                            if (firstSkipReason == null) firstSkipReason = "name conflict for ${target.name}"
+                            return@forEachIndexed
+                        }
+                        BufferedInputStream(zf.getInputStream(entry), ARCHIVE_BUFFER_SIZE).use { input ->
+                            BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
                             }
                         }
+                        if (entry.time > 0L) {
+                            runCatching { target.setLastModified(entry.time) }
+                        }
+                        outFiles.add(target)
+                        val p = 0.08f + (idx + 1).toFloat() / total.toFloat() * 0.90f
+                        onProgress(p, "Extracted ${target.name}")
                     }
-                    outFiles.add(target)
-                    val p = 0.1f + (idx + 1).toFloat() / total.toFloat() * 0.88f
-                    onProgress(p, "Extracted ${target.name}")
+                } catch (t: Throwable) {
+                    skipped++
+                    if (firstSkipReason == null) {
+                        val msg = t.message.orEmpty()
+                        firstSkipReason = when {
+                            msg.contains("encrypted", ignoreCase = true) ||
+                                msg.contains("password", ignoreCase = true) -> "password-protected archive"
+                            msg.contains("unknown compression", ignoreCase = true) ||
+                                msg.contains("invalid entry", ignoreCase = true) -> "unsupported compression"
+                            else -> msg.ifBlank { "corrupted entry" }
+                        }
+                    }
                 }
             }
         }
-        return outFiles
+        return ExtractOutcome(outFiles, skipped, firstSkipReason)
     }
 
     private fun extractWithZipInputStream(
@@ -956,43 +1053,64 @@ class UniversalConverterEngine(
         buf: ByteArray,
         charset: Charset,
         onProgress: (Float, String) -> Unit
-    ): List<File> {
+    ): ExtractOutcome {
         val outFiles = mutableListOf<File>()
+        var skipped = 0
+        var firstSkipReason: String? = null
+        val totalFileBytes = zipFile.length().coerceAtLeast(1L)
+        var approxProcessed = 0L
         val bis = BufferedInputStream(zipFile.inputStream(), ARCHIVE_BUFFER_SIZE)
         val zis = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ZipInputStream(bis, charset) else ZipInputStream(bis)
         zis.use { stream ->
-            var entry = stream.nextEntry
-            while (entry != null) {
-                val cleanName = normalizeArchiveEntryPath(entry.name)
-                if (cleanName.isNotBlank()) {
-                    val target = File(destDir, cleanName)
-                    val targetCanonical = target.canonicalPath
-                    require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
-                        "Blocked unsafe zip path: ${entry.name}"
-                    }
-                    if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
-                        target.mkdirs()
-                    } else {
-                        target.parentFile?.let { p -> if (!p.exists()) p.mkdirs() }
-                        BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
-                            while (true) {
-                                val n = stream.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
+            while (true) {
+                val entry = runCatching { stream.nextEntry }.getOrNull() ?: break
+                try {
+                    val normalizedRaw = normalizeArchiveEntryPath(entry.name)
+                    if (normalizedRaw.isNotBlank() && !normalizedRaw.startsWith("__MACOSX/")) {
+                        val safeRelative = sanitizeRelativeEntryPath(normalizedRaw)
+                        if (safeRelative.isNotBlank()) {
+                            val target = File(destDir, safeRelative)
+                            val targetCanonical = target.canonicalPath
+                            require(targetCanonical == canonicalBase || targetCanonical.startsWith(canonicalRootWithSep)) {
+                                "Unsafe path skipped"
+                            }
+                            if (entry.isDirectory || entry.name.endsWith("/") || entry.name.endsWith("\\")) {
+                                if (!target.exists() || target.isDirectory) target.mkdirs()
+                            } else {
+                                target.parentFile?.let { p -> if (!p.exists()) p.mkdirs() }
+                                if (!(target.exists() && target.isDirectory)) {
+                                    BufferedOutputStream(target.outputStream(), ARCHIVE_BUFFER_SIZE).use { out ->
+                                        while (true) {
+                                            val n = stream.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                            approxProcessed += n
+                                        }
+                                    }
+                                    if (entry.time > 0L) {
+                                        runCatching { target.setLastModified(entry.time) }
+                                    }
+                                    outFiles.add(target)
+                                    val p = (0.12f + (approxProcessed.toFloat() / (totalFileBytes.toFloat() * 2f)).coerceAtMost(0.84f))
+                                    onProgress(p, "Extracted ${target.name}")
+                                }
                             }
                         }
-                        outFiles.add(target)
-                        onProgress(0.55f, "Extracted ${target.name}")
                     }
+                } catch (t: Throwable) {
+                    skipped++
+                    if (firstSkipReason == null) {
+                        firstSkipReason = t.message?.ifBlank { "corrupted entry" } ?: "corrupted entry"
+                    }
+                } finally {
+                    runCatching { stream.closeEntry() }
                 }
-                stream.closeEntry()
-                entry = stream.nextEntry
             }
         }
-        if (outFiles.isEmpty()) {
+        if (outFiles.isEmpty() && skipped == 0) {
             throw IllegalStateException("No readable files found in archive")
         }
-        return outFiles
+        return ExtractOutcome(outFiles, skipped, firstSkipReason)
     }
 
     private fun listZipEntries(archiveFile: File): String {
@@ -1018,9 +1136,24 @@ class UniversalConverterEngine(
         }
 
         private fun normalizeArchiveEntryPath(raw: String): String {
-            val slashed = raw.replace('\\', '/').trimStart('/')
+            val slashed = raw.replace('\\', '/').trimStart('/').replace(Regex("/+"), "/")
             if (slashed.isBlank() || slashed == "." || slashed == "./") return ""
             return slashed
+        }
+
+        private fun sanitizeRelativeEntryPath(raw: String): String {
+            val segments = normalizeArchiveEntryPath(raw)
+                .trimEnd('/')
+                .split('/')
+                .filter { it.isNotBlank() && it != "." && it != ".." }
+                .map { seg ->
+                    seg.replace(Regex("[:*?\"<>|\\x00-\\x1F]"), "_")
+                        .trim()
+                        .trimEnd('.')
+                        .ifBlank { "_" }
+                        .take(120)
+                }
+            return segments.joinToString("/")
         }
 
         private fun peekMagicBytes(file: File, count: Int): ByteArray {
