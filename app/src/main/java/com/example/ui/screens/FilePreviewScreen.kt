@@ -178,11 +178,6 @@ private sealed interface PreviewContent {
     data class InfoOnly(val message: String) : PreviewContent
 }
 
-private val EDITABLE_EXTS = setOf(
-    "pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "markdown",
-    "html", "htm", "json", "xml", "log", "tex", "ltx", "bib", "cls", "sty"
-)
-
 private val ARCHIVE_EXTS = setOf("zip", "gz", "gzip", "tgz")
 private val LATEX_EXTS = setOf("tex", "ltx", "bib", "cls", "sty")
 
@@ -194,7 +189,6 @@ fun FilePreviewScreen(
     siblingPlaylist: List<ManagedFile> = emptyList(),
     onSelectSibling: (ManagedFile) -> Unit = {},
     onBack: () -> Unit,
-    onEdit: (ManagedFile) -> Unit,
     onConvert: (ManagedFile) -> Unit,
     onQuickConvert: (ManagedFile, ConversionFormat) -> Unit = { f, _ -> onConvert(f) },
     onSaveImageCopy: (ManagedFile, Float, Float) -> Unit = { _, _, _ -> },
@@ -218,7 +212,6 @@ fun FilePreviewScreen(
     val haptic = LocalHapticFeedback.current
     val extractScope = rememberCoroutineScope()
     val ext = file.extension.lowercase()
-    val canEdit = ext in EDITABLE_EXTS
     val isImageFile = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif")
     val isVideoFile = MediaFormats.isVideo(file)
     val isArchiveFile = ext in ARCHIVE_EXTS
@@ -1009,13 +1002,6 @@ fun FilePreviewScreen(
                                 onClick = { showRaw = true },
                                 label = { Text("LaTeX Source") }
                             )
-                            Spacer(Modifier.weight(1f))
-                            FilterChip(
-                                selected = false,
-                                onClick = { onEdit(file) },
-                                label = { Text("Edit in TeXmaker") },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp)) }
-                            )
                         }
                         if (showRaw) {
                             LazyColumn(
@@ -1406,17 +1392,6 @@ fun FilePreviewScreen(
                             onClick = {
                                 menuExpanded = false
                                 showUnzipPicker = true
-                            }
-                        )
-                    }
-
-                    if (canEdit) {
-                        PreviewMenuActionRow(
-                            icon = Icons.Rounded.Edit,
-                            label = if (ext in LATEX_EXTS) "Edit in TeXmaker" else "Edit Document",
-                            onClick = {
-                                menuExpanded = false
-                                onEdit(file)
                             }
                         )
                     }

@@ -135,7 +135,6 @@ import com.example.ui.components.MediaFormats
 import com.example.ui.components.NowPlayingDots4x5
 import com.example.ui.components.RecentCardPreview
 import com.example.ui.components.RenameFileDialog
-import com.example.ui.components.loadVideoCoverThumbnail
 import com.example.util.FileUtils
 
 sealed interface BrowserScope {
@@ -161,7 +160,6 @@ fun FileBrowserScreen(
     onManualRescan: () -> Unit,
     onCreateFolder: (String, String, () -> Unit) -> Unit,
     onPreviewFile: (ManagedFile) -> Unit,
-    onEditFile: (ManagedFile) -> Unit = {},
     onConvertFile: (ManagedFile) -> Unit,
     onBatchImagesToPdf: (List<ManagedFile>) -> Unit,
     onBatchZip: (List<ManagedFile>) -> Unit,
@@ -826,30 +824,6 @@ fun FileBrowserScreen(
                 }
             }
 
-            if (isVideoCategoryScreen) {
-                val preloadContext = LocalContext.current
-                val firstVisibleRow by remember {
-                    derivedStateOf { listState.firstVisibleItemIndex }
-                }
-                LaunchedEffect(displayedFiles, isGridView, gridColumns, firstVisibleRow) {
-                    val startFileIdx = (if (isGridView) firstVisibleRow * gridColumns else firstVisibleRow)
-                        .coerceAtLeast(0)
-                    val endFileIdx = (startFileIdx + 12).coerceAtMost(displayedFiles.size)
-                    for (i in startFileIdx until endFileIdx) {
-                        val v = displayedFiles[i]
-                        runCatching {
-                            loadVideoCoverThumbnail(
-                                context = preloadContext,
-                                file = v,
-                                cacheKey = "${v.id}_${v.lastModified}",
-                                maxDimPx = 440,
-                                forFullscreen = false
-                            )
-                        }
-                    }
-                }
-            }
-
             PullToRefreshBox(
                 isRefreshing = uiState.isScanning,
                 onRefresh = onManualRescan,
@@ -1110,7 +1084,6 @@ fun FileBrowserScreen(
                                         onPlayAudioWithQueue(track, playlistTracks, openedPlaylist.name)
                                         onPreviewFile(track)
                                     },
-                                    onEdit = { onEditFile(track) },
                                     onConvert = { onConvertFile(track) },
                                     onToggleStar = { onToggleStar(track) },
                                     onRename = { pendingRename = track },
@@ -1194,7 +1167,6 @@ fun FileBrowserScreen(
                                     onPreviewFile(file)
                                 },
                                 onLongClick = { onToggleSelect(file.id) },
-                                onEdit = { onEditFile(file) },
                                 onConvert = { onConvertFile(file) },
                                 onToggleStar = { onToggleStar(file) },
                                 onRename = { pendingRename = file },
@@ -1247,7 +1219,6 @@ fun FileBrowserScreen(
                             }
                             onPreviewFile(file)
                         },
-                        onEdit = { onEditFile(file) },
                         onConvert = { onConvertFile(file) },
                         onToggleStar = { onToggleStar(file) },
                         onRename = { pendingRename = file },
@@ -1595,7 +1566,6 @@ private fun BrowserGridFileCard(
     onClick: () -> Unit,
     onPreview: () -> Unit = onClick,
     onLongClick: () -> Unit,
-    onEdit: () -> Unit,
     onConvert: () -> Unit,
     onToggleStar: () -> Unit,
     onRename: () -> Unit,
@@ -1691,7 +1661,6 @@ private fun BrowserGridFileCard(
                         expanded = menuExpanded,
                         onDismiss = { menuExpanded = false },
                         onPreview = onPreview,
-                        onEdit = onEdit,
                         onConvert = onConvert,
                         onToggleStar = onToggleStar,
                         onRename = onRename,
@@ -1798,6 +1767,7 @@ private fun FastScrollEdgeBar(
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val count = layoutInfo.totalItemsCount
+            if (count <= 1) return@derivedStateOf 0f
             val visibleCount = layoutInfo.visibleItemsInfo.size
             val maxFirst = (count - visibleCount).coerceAtLeast(1)
             val first = layoutInfo.visibleItemsInfo.firstOrNull()
@@ -1812,15 +1782,17 @@ private fun FastScrollEdgeBar(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var isVisible by remember { mutableStateOf(false) }
     var activityTick by remember { mutableIntStateOf(0) }
-    val coroutineScope = rememberCoroutineScope()
 
     val pendingScrollIndex = remember(listState) { MutableStateFlow<Int?>(null) }
 
     LaunchedEffect(listState) {
         pendingScrollIndex.collectLatest { idx ->
             if (idx != null) {
-                val maxIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                runCatching { listState.scrollToItem(idx.coerceIn(0, maxIdx), 0) }
+                val count = listState.layoutInfo.totalItemsCount
+                if (count > 0) {
+                    val maxIdx = count - 1
+                    runCatching { listState.scrollToItem(idx.coerceIn(0, maxIdx), 0) }
+                }
             }
         }
     }
@@ -1854,9 +1826,11 @@ private fun FastScrollEdgeBar(
             var lastJumpIndex by remember { mutableIntStateOf(-1) }
 
             fun jumpToFraction(yPx: Float) {
+                val count = listState.layoutInfo.totalItemsCount
+                if (count <= 1) return
                 val frac = (yPx / maxTravelPx).coerceIn(0f, 1f)
                 dragFraction = frac
-                val targetIndex = (frac * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+                val targetIndex = (frac * (count - 1)).roundToInt().coerceIn(0, count - 1)
                 if (targetIndex != lastJumpIndex) {
                     lastJumpIndex = targetIndex
                     pendingScrollIndex.value = targetIndex
@@ -1866,7 +1840,7 @@ private fun FastScrollEdgeBar(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(totalItems, maxTravelPx) {
+                    .pointerInput(listState, maxTravelPx) {
                         val thumbPx = thumbHeightDp.toPx()
                         val grabPadPx = 24.dp.toPx()
                         awaitEachGesture {

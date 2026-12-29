@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -61,7 +60,6 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -130,8 +128,6 @@ fun FilesHomeScreen(
     onSelectAll: (List<ManagedFile>) -> Unit = {},
     onDeleteFiles: (List<ManagedFile>) -> Unit = {},
     onPreviewFile: (ManagedFile) -> Unit,
-    onEditFile: (ManagedFile) -> Unit = {},
-    onOpenCreateHub: () -> Unit = {},
     onConvertFile: (ManagedFile) -> Unit,
     onToggleStar: (ManagedFile) -> Unit,
     onRenameFile: (ManagedFile, String) -> Unit,
@@ -141,7 +137,6 @@ fun FilesHomeScreen(
     onShareFiles: (List<ManagedFile>) -> Unit = { list -> list.firstOrNull()?.let(onShareFile) },
     onOpenExternal: (ManagedFile) -> Unit,
     onDeleteFile: (ManagedFile) -> Unit,
-    onCreateQuickDoc: (String, String) -> Unit,
     hasMiniAudioBar: Boolean = false,
     activeAudioId: String? = null,
     isAudioPlaying: Boolean = false,
@@ -348,8 +343,7 @@ fun FilesHomeScreen(
                         item {
                             EmptyHintCard(
                                 title = "No files match \"${uiState.searchQuery}\"",
-                                subtitle = "Try another filename or extension (pdf, docx, jpg, mp3, mp4, zip, tex).",
-                                onCreateDoc = onOpenCreateHub,
+                                subtitle = "Try another filename or extension (pdf, docx, jpg, mp3, mp4, zip).",
                                 onOpenConverter = onOpenConverterHub
                             )
                         }
@@ -380,7 +374,6 @@ fun FilesHomeScreen(
                                     }
                                     onPreviewFile(file)
                                 },
-                                onEdit = { onEditFile(file) },
                                 onConvert = { onConvertFile(file) },
                                 onToggleStar = { onToggleStar(file) },
                                 onRename = { pendingRename = file },
@@ -398,28 +391,6 @@ fun FilesHomeScreen(
                         }
                     }
                 } else {
-                    // Quick Action Chip (centered New Doc on top)
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AssistChip(
-                                onClick = onOpenCreateHub,
-                                label = { Text("New Doc") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.NoteAdd, null, modifier = Modifier.size(16.dp))
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    leadingIconContentColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier.testTag("home_new_doc_chip")
-                            )
-                        }
-                    }
-
                     // Recent Section
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -449,11 +420,10 @@ fun FilesHomeScreen(
                                 EmptyHintCard(
                                     title = if (uiState.isScanning) "Scanning device storage…" else "No files found yet",
                                     subtitle = if (uiState.hasAllFilesAccess) {
-                                        "Files added to Downloads, Documents, or Media appear here automatically via live watchers."
+                                        "Files added to Downloads, Documents, or Media appear here automatically."
                                     } else {
                                         "Allow All Files Access above to automatically index your device storage."
                                     },
-                                    onCreateDoc = onOpenCreateHub,
                                     onOpenConverter = onOpenConverterHub
                                 )
                             } else {
@@ -478,7 +448,6 @@ fun FilesHomeScreen(
                                                 }
                                                 onPreviewFile(file)
                                             },
-                                            onEdit = { onEditFile(file) },
                                             onConvert = { onConvertFile(file) },
                                             onToggleStar = { onToggleStar(file) },
                                             onRename = { pendingRename = file },
@@ -860,7 +829,6 @@ private fun RecentFileCard(
     file: ManagedFile,
     onClick: () -> Unit,
     onPreview: () -> Unit,
-    onEdit: () -> Unit,
     onConvert: () -> Unit,
     onToggleStar: () -> Unit,
     onRename: () -> Unit,
@@ -929,7 +897,6 @@ private fun RecentFileCard(
                     expanded = menuExpanded,
                     onDismiss = { menuExpanded = false },
                     onPreview = onPreview,
-                    onEdit = onEdit,
                     onConvert = onConvert,
                     onToggleStar = onToggleStar,
                     onRename = onRename,
@@ -1026,7 +993,6 @@ private fun DashboardTileCard(
 private fun EmptyHintCard(
     title: String,
     subtitle: String,
-    onCreateDoc: () -> Unit,
     onOpenConverter: () -> Unit
 ) {
     Surface(
@@ -1049,18 +1015,11 @@ private fun EmptyHintCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(
-                    onClick = onCreateDoc,
-                    label = { Text("New doc") },
-                    leadingIcon = { Icon(Icons.Rounded.NoteAdd, null, modifier = Modifier.size(16.dp)) }
-                )
-                AssistChip(
-                    onClick = onOpenConverter,
-                    label = { Text("Converter") },
-                    leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(16.dp)) }
-                )
-            }
+            AssistChip(
+                onClick = onOpenConverter,
+                label = { Text("Converter") },
+                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(16.dp)) }
+            )
         }
     }
 }

@@ -1271,21 +1271,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         _isSafeUnlocked.value = false
     }
 
-    fun createQuickDocument(fileName: String, content: String, folderName: String = "Documents") {
-        viewModelScope.launch {
-            fileRepository.createQuickTextDocument(fileName, content, folderName)
-                .onSuccess { _events.emit("Created ${it.name}") }
-                .onFailure { _events.emit(it.message ?: "Failed to create file") }
-        }
-    }
-
-    fun registerEditedFile(file: File, message: String) {
-        viewModelScope.launch {
-            fileRepository.upsertSingleFileFromPath(file)
-            _events.emit(message)
-        }
-    }
-
     fun createSubfolder(parentRelativePath: String, name: String, onCreated: () -> Unit = {}) {
         viewModelScope.launch {
             fileRepository.createFolder(parentRelativePath, name)

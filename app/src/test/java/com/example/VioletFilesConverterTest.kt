@@ -2,13 +2,9 @@ package com.example
 
 import com.example.converter.ConversionCatalog
 import com.example.converter.ConversionFormat
-import com.example.converter.DocumentEditorEngine
-import com.example.converter.DocumentTemplates
 import com.example.converter.DocxBlock
 import com.example.converter.DocxRun
-import com.example.converter.EditableWordBlock
 import com.example.converter.OoxmlBuilders
-import com.example.converter.SpreadsheetFormulaEngine
 import com.example.data.FileRepository
 import com.example.model.FileCategory
 import com.example.util.FileUtils
@@ -91,67 +87,6 @@ class VioletFilesConverterTest {
         assertEquals("2026 Roadmap", parsed[0].subtitle)
         assertEquals(2, parsed[0].bullets.size)
         assertEquals("Summary", parsed[1].title)
-        dir.deleteRecursively()
-    }
-
-    @Test
-    fun `spreadsheet formula engine evaluates SUM AVERAGE arithmetic MIN MAX and COUNT`() {
-        val rows = DocumentTemplates.sheetRowsForTemplate("excel_budget")
-        assertEquals("0", SpreadsheetFormulaEngine.evaluateDisplay("=B2-C2", rows))
-        assertEquals("60", SpreadsheetFormulaEngine.evaluateDisplay("=B3-C3", rows))
-        assertEquals("2230", SpreadsheetFormulaEngine.evaluateDisplay("=SUM(B2:B5)", rows))
-        assertEquals("2105", SpreadsheetFormulaEngine.evaluateDisplay("=SUM(C2:C5)", rows))
-        assertEquals("125", SpreadsheetFormulaEngine.evaluateDisplay("=SUM(D2:D5)", rows))
-        assertEquals("557.50", SpreadsheetFormulaEngine.evaluateDisplay("=AVERAGE(B2:B5)", rows))
-        assertEquals("180", SpreadsheetFormulaEngine.evaluateDisplay("=MIN(B2:B5)", rows))
-        assertEquals("1400", SpreadsheetFormulaEngine.evaluateDisplay("=MAX(B2:B5)", rows))
-        assertEquals("4", SpreadsheetFormulaEngine.evaluateDisplay("=COUNT(B2:B5)", rows))
-    }
-
-    @Test
-    fun `wps templates generate populated word excel and presentation structures`() {
-        val resumeBlocks = DocumentTemplates.wordBlocksForTemplate("word_resume")
-        assertTrue(resumeBlocks.any { it is EditableWordBlock.Heading })
-        assertTrue(resumeBlocks.any { it is EditableWordBlock.Table })
-
-        val invoiceBlocks = DocumentTemplates.wordBlocksForTemplate("word_invoice")
-        assertTrue(invoiceBlocks.any { it is EditableWordBlock.Table && it.rows.size >= 3 })
-
-        val pitchSlides = DocumentTemplates.slidesForTemplate("pptx_pitch")
-        assertEquals(4, pitchSlides.size)
-    }
-
-    @Test
-    fun `document editor engine saves edited word docx and spreadsheet xlsx and csv`() {
-        val dir = createTempDirectory("violet_editor").toFile()
-        val docxFile = File(dir, "edited_report.docx")
-        val blocks = listOf(
-            EditableWordBlock.Heading(1L, 1, "Edited Title"),
-            EditableWordBlock.Paragraph(2L, "Updated paragraph body", bold = true),
-            EditableWordBlock.Paragraph(3L, "Bullet point", isBullet = true),
-            EditableWordBlock.Table(4L, listOf(listOf("Task", "Status"), listOf("Review", "Done")))
-        )
-
-        DocumentEditorEngine.saveWordDocx(blocks, docxFile)
-        val reloaded = DocumentEditorEngine.fromDocxBlocks(OoxmlBuilders.readDocx(docxFile))
-        assertEquals(4, reloaded.size)
-        assertEquals("Edited Title", (reloaded[0] as EditableWordBlock.Heading).text)
-        assertTrue((reloaded[1] as EditableWordBlock.Paragraph).bold)
-        assertTrue((reloaded[2] as EditableWordBlock.Paragraph).isBullet)
-        assertEquals("Done", (reloaded[3] as EditableWordBlock.Table).rows[1][1])
-
-        val xlsxFile = File(dir, "edited_sheet.xlsx")
-        val sheetRows = listOf(listOf("Product", "Price"), listOf("Pro Plan", "29.99"))
-        DocumentEditorEngine.saveSpreadsheet(sheetRows, xlsxFile)
-        val reloadedSheet = OoxmlBuilders.readXlsx(xlsxFile)
-        assertEquals("Pro Plan", reloadedSheet[1][0])
-        assertEquals("29.99", reloadedSheet[1][1])
-
-        val csvFile = File(dir, "edited_sheet.csv")
-        DocumentEditorEngine.saveSpreadsheet(listOf(listOf("City, State", "Pop"), listOf("Austin", "980000")), csvFile)
-        val csvText = csvFile.readText()
-        assertTrue(csvText.contains("\"City, State\",Pop"))
-
         dir.deleteRecursively()
     }
 
@@ -313,40 +248,6 @@ class VioletFilesConverterTest {
 
         assertTrue(ConversionCatalog.availableTargetsFor("gz").any { it.target == ConversionFormat.UNZIP })
         assertTrue(ConversionCatalog.availableTargetsFor("tex").any { it.target == ConversionFormat.PDF })
-        dir.deleteRecursively()
-    }
-
-    @Test
-    fun `word editor font family and size roundtrip through docx xml`() {
-        val dir = createTempDirectory("violet_word_fonts").toFile()
-        val docxFile = File(dir, "styled_doc.docx")
-        val blocks = listOf(
-            EditableWordBlock.Heading(
-                uid = 1L,
-                level = 1,
-                text = "Formal Report",
-                fontFamily = "Times New Roman",
-                fontSizeSp = 24f
-            ),
-            EditableWordBlock.Paragraph(
-                uid = 2L,
-                text = "Body paragraph with custom serif typography.",
-                bold = true,
-                fontFamily = "Georgia",
-                fontSizeSp = 18f
-            )
-        )
-
-        DocumentEditorEngine.saveWordDocx(blocks, docxFile)
-        val reloaded = DocumentEditorEngine.fromDocxBlocks(OoxmlBuilders.readDocx(docxFile))
-        assertEquals(2, reloaded.size)
-        val heading = reloaded[0] as EditableWordBlock.Heading
-        val para = reloaded[1] as EditableWordBlock.Paragraph
-        assertEquals("Times New Roman", heading.fontFamily)
-        assertEquals(24f, heading.fontSizeSp)
-        assertEquals("Georgia", para.fontFamily)
-        assertEquals(18f, para.fontSizeSp)
-        assertTrue(para.bold)
         dir.deleteRecursively()
     }
 

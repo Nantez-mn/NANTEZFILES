@@ -68,6 +68,7 @@ import com.example.ui.theme.AccentDocx
 import com.example.ui.theme.AccentImage
 import com.example.ui.theme.AccentPdf
 import com.example.ui.theme.AccentSheet
+import com.example.converter.PdfEngine
 import com.example.ui.theme.AccentVideo
 import com.example.util.FileUtils
 import kotlinx.coroutines.Dispatchers
@@ -232,29 +233,43 @@ fun RecentCardPreview(
 
     LaunchedEffect(cacheKey, ext, isVideo, targetDim) {
         if (ext == "pdf" && (pdfPreview == null || pdfPreview?.isRecycled == true)) {
+            if (failedThumbCache.get("pdf_$cacheKey") == true) return@LaunchedEffect
             pdfPreview = withContext(Dispatchers.IO) {
                 pdfCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-                runCatching {
-                    val pfd = openPdfDescriptor(context, file) ?: return@runCatching null
-                    val targetW = if (compactThumb) 200 else 280
-                    val targetH = if (compactThumb) 270 else 380
-                    pfd.use { descriptor ->
-                        PdfRenderer(descriptor).use { renderer ->
-                            if (renderer.pageCount > 0) {
-                                renderer.openPage(0).use { page ->
-                                    val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
-                                    bmp.eraseColor(android.graphics.Color.WHITE)
-                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    pdfCoverCache.put(cacheKey, bmp)
-                                    bmp
-                                }
-                            } else null
+                val rendered = runCatching {
+                    synchronized(PdfEngine.pdfRendererLock) {
+                        val pfd = openPdfDescriptor(context, file) ?: return@synchronized null
+                        val targetW = if (compactThumb) 200 else 280
+                        val targetH = if (compactThumb) 270 else 380
+                        pfd.use { descriptor ->
+                            PdfRenderer(descriptor).use { renderer ->
+                                if (renderer.pageCount > 0) {
+                                    renderer.openPage(0).use { page ->
+                                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                        bmp.eraseColor(android.graphics.Color.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        val stored = if (IS_CONSTRAINED_THUMB_DEVICE) {
+                                            runCatching { bmp.copy(Bitmap.Config.RGB_565, false) }.getOrNull() ?: bmp
+                                        } else bmp
+                                        pdfCoverCache.put(cacheKey, stored)
+                                        stored
+                                    }
+                                } else null
+                            }
                         }
                     }
                 }.getOrNull()
+                if (rendered == null) failedThumbCache.put("pdf_$cacheKey", true)
+                rendered
             }
-        } else if (isVideo && (videoCover == null || videoCover?.isRecycled == true || maxOf(videoCover!!.width, videoCover!!.height) < (targetDim * 0.65f).toInt())) {
-            videoCover = loadVideoCoverThumbnail(context, file, cacheKey, targetDim)
+        } else if (isVideo) {
+            val currentCover = videoCover
+            val needsLoad = currentCover == null ||
+                currentCover.isRecycled ||
+                maxOf(currentCover.width, currentCover.height) < (targetDim * 0.65f).toInt()
+            if (needsLoad) {
+                videoCover = loadVideoCoverThumbnail(context, file, cacheKey, targetDim)
+            }
         }
     }
 
@@ -461,14 +476,15 @@ suspend fun loadVideoCoverThumbnail(
     forFullscreen: Boolean = false
 ): Bitmap? = withContext(Dispatchers.IO) {
     if (file.sizeBytes <= 0L) return@withContext null
+    val bucketDim = resolutionBucket(maxDimPx)
+    val failKey = if (forFullscreen) "vf_$cacheKey" else "v_${cacheKey}_b$bucketDim"
+    if (failedThumbCache.get(failKey) == true) return@withContext null
     val minAcceptDim = (maxDimPx * 0.65f).toInt().coerceAtLeast(96)
     if (forFullscreen) {
         fullVideoCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
     } else {
         videoThumbCache.get(cacheKey)?.takeIf { !it.isRecycled && maxOf(it.width, it.height) >= minAcceptDim }?.let { return@withContext it }
     }
-
-    val bucketDim = resolutionBucket(maxDimPx)
     // Fast path 1: resolution-matched JPEG on internal cache for crisp grid thumbnails
     val thumbFile = diskThumbFile(context, cacheKey, bucketDim)
     if (!forFullscreen) {
@@ -585,7 +601,6 @@ suspend fun loadVideoCoverThumbnail(
                             runCatching { retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) }.getOrNull()
                         }
                         if (oneSecFrame != null) {
-                            if (zeroFrame != null && zeroFrame !== oneSecFrame && !zeroFrame.isRecycled) zeroFrame.recycle()
                             oneSecFrame
                         } else {
                             zeroFrame
@@ -606,21 +621,20 @@ suspend fun loadVideoCoverThumbnail(
                 val scale = reqDim.toFloat() / maxSide.toFloat()
                 val w = (usableRaw.width * scale).toInt().coerceAtLeast(1)
                 val h = (usableRaw.height * scale).toInt().coerceAtLeast(1)
-                runCatching { Bitmap.createScaledBitmap(usableRaw, w, h, true) }.getOrNull()?.also {
-                    if (it !== usableRaw && !usableRaw.isRecycled) usableRaw.recycle()
-                } ?: usableRaw
+                runCatching { Bitmap.createScaledBitmap(usableRaw, w, h, true) }.getOrNull() ?: usableRaw
             } else {
                 usableRaw
             }
             val desiredConfig = if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
             val finalBmp = if (scaled.config != desiredConfig && !scaled.isRecycled) {
-                runCatching { scaled.copy(desiredConfig, false) }.getOrNull()?.also {
-                    if (it !== scaled && !scaled.isRecycled) scaled.recycle()
-                } ?: scaled
+                runCatching { scaled.copy(desiredConfig, false) }.getOrNull() ?: scaled
             } else {
                 scaled
             }
-            if (finalBmp.isRecycled) return@withPermit null
+            if (finalBmp.isRecycled) {
+                failedThumbCache.put(failKey, true)
+                return@withPermit null
+            }
             if (forFullscreen) {
                 fullVideoCoverCache.put(cacheKey, finalBmp)
             } else {
@@ -629,6 +643,7 @@ suspend fun loadVideoCoverThumbnail(
             }
             finalBmp
         } else {
+            failedThumbCache.put(failKey, true)
             null
         }
     }
@@ -659,9 +674,9 @@ private val IS_CONSTRAINED_THUMB_DEVICE: Boolean =
     Runtime.getRuntime().maxMemory() <= 128L * 1024L * 1024L ||
         Runtime.getRuntime().availableProcessors() <= 4
 
-private val MAX_PDF_CACHE_KB: Int = (MAX_HEAP_KB / 32).coerceIn(1024, 6144)
-private val MAX_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 12).coerceIn(2048, 16384)
-private val MAX_FULL_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 24).coerceIn(2048, 8192)
+private val MAX_PDF_CACHE_KB: Int = (MAX_HEAP_KB / 32).coerceIn(1024, 4096)
+private val MAX_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 16).coerceIn(2048, 8192)
+private val MAX_FULL_VIDEO_CACHE_KB: Int = (MAX_HEAP_KB / 24).coerceIn(2048, 6144)
 
 private val pdfCoverCache = object : LruCache<String, Bitmap>(MAX_PDF_CACHE_KB) {
     override fun sizeOf(key: String, value: Bitmap): Int =
@@ -678,5 +693,8 @@ private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VID
         if (value.isRecycled) 1 else (value.allocationByteCount / 1024).coerceAtLeast(1)
 }
 
-private val thumbSemaphore = Semaphore(if (IS_CONSTRAINED_THUMB_DEVICE) 1 else 2)
+private val failedThumbCache = LruCache<String, Boolean>(256)
+
+// Serialize native video thumbnail decoding to avoid MediaMetadataRetriever contention and memory spikes
+private val thumbSemaphore = Semaphore(1)
 

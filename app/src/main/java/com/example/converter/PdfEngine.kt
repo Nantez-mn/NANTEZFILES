@@ -19,6 +19,9 @@ import java.util.zip.Inflater
 
 object PdfEngine {
 
+    // Android's native PdfRenderer is not thread-safe; serialize all instances to prevent native crashes.
+    internal val pdfRendererLock = Any()
+
     private const val PAGE_WIDTH = 595   // A4 points
     private const val PAGE_HEIGHT = 842
     private const val MARGIN_H = 44f
@@ -41,28 +44,30 @@ object PdfEngine {
         val bitmaps = mutableListOf<Bitmap>()
         val maxW = if (lowRam) 960 else 1650
         val maxH = if (lowRam) 1360 else 2340
-        val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        pfd.use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                val count = renderer.pageCount.coerceAtMost(maxPages)
-                for (i in 0 until count) {
-                    renderer.openPage(i).use { page ->
-                        val w = (page.width * scale).toInt().coerceIn(320, maxW)
-                        val h = (page.height * scale).toInt().coerceIn(320, maxH)
-                        // PdfRenderer requires ARGB_8888; down-convert to RGB_565 on low-RAM to halve retained RAM.
-                        val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        argb.eraseColor(Color.WHITE)
-                        page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        if (lowRam) {
-                            val compact = argb.copy(Bitmap.Config.RGB_565, false)
-                            if (compact != null) {
-                                argb.recycle()
-                                bitmaps.add(compact)
+        synchronized(pdfRendererLock) {
+            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            pfd.use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    val count = renderer.pageCount.coerceAtMost(maxPages)
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val w = (page.width * scale).toInt().coerceIn(320, maxW)
+                            val h = (page.height * scale).toInt().coerceIn(320, maxH)
+                            // PdfRenderer requires ARGB_8888; down-convert to RGB_565 on low-RAM to halve retained RAM.
+                            val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            argb.eraseColor(Color.WHITE)
+                            page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            if (lowRam) {
+                                val compact = argb.copy(Bitmap.Config.RGB_565, false)
+                                if (compact != null) {
+                                    argb.recycle()
+                                    bitmaps.add(compact)
+                                } else {
+                                    bitmaps.add(argb)
+                                }
                             } else {
                                 bitmaps.add(argb)
                             }
-                        } else {
-                            bitmaps.add(argb)
                         }
                     }
                 }
@@ -234,36 +239,40 @@ object PdfEngine {
             (extractedSections.isEmpty() && embeddedImages.isEmpty())
 
         if (needVisualFallback) {
-            val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            pfd.use { descriptor ->
-                PdfRenderer(descriptor).use { renderer ->
-                    pageCount = renderer.pageCount
-                    val limit = pageCount.coerceAtMost(40)
-                    for (i in 0 until limit) {
-                        renderer.openPage(i).use { page ->
-                            val scale = if (mode == PdfToDocxMode.HIGH_FIDELITY_PAGES) 1.6f else 1.25f
-                            val w = (page.width * scale).toInt().coerceIn(480, 1320)
-                            val h = (page.height * scale).toInt().coerceIn(640, 1860)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            synchronized(pdfRendererLock) {
+                val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd.use { descriptor ->
+                    PdfRenderer(descriptor).use { renderer ->
+                        pageCount = renderer.pageCount
+                        val limit = pageCount.coerceAtMost(40)
+                        for (i in 0 until limit) {
+                            renderer.openPage(i).use { page ->
+                                val scale = if (mode == PdfToDocxMode.HIGH_FIDELITY_PAGES) 1.6f else 1.25f
+                                val w = (page.width * scale).toInt().coerceIn(480, 1320)
+                                val h = (page.height * scale).toInt().coerceIn(640, 1860)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                            val baos = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.PNG, 88, baos)
-                            bmp.recycle()
+                                val baos = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.PNG, 88, baos)
+                                bmp.recycle()
 
-                            blocks.add(DocxBlock.EmbeddedImage(baos.toByteArray(), w, h))
-                            if (i < limit - 1) blocks.add(DocxBlock.PageBreak)
+                                blocks.add(DocxBlock.EmbeddedImage(baos.toByteArray(), w, h))
+                                if (i < limit - 1) blocks.add(DocxBlock.PageBreak)
+                            }
+                            onProgress(0.45f + 0.45f * ((i + 1).toFloat() / limit))
                         }
-                        onProgress(0.45f + 0.45f * ((i + 1).toFloat() / limit))
                     }
                 }
             }
         } else {
             // Quick page count lookup without rendering bitmaps (instant!)
             runCatching {
-                ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer -> pageCount = renderer.pageCount }
+                synchronized(pdfRendererLock) {
+                    ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                        PdfRenderer(descriptor).use { renderer -> pageCount = renderer.pageCount }
+                    }
                 }
             }
             if (pageCount == 0) pageCount = extractedSections.size.coerceAtLeast(1)
@@ -836,33 +845,35 @@ object PdfEngine {
             pdfFiles.forEachIndexed { fileIdx, srcFile ->
                 val baseProgress = fileIdx.toFloat() / pdfFiles.size.toFloat()
                 val sliceWeight = 1f / pdfFiles.size.toFloat()
-                val pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                pfd.use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer ->
-                        val count = renderer.pageCount
-                        for (pageIdx in 0 until count) {
-                            renderer.openPage(pageIdx).use { page ->
-                                val pageW = page.width.coerceAtLeast(1)
-                                val pageH = page.height.coerceAtLeast(1)
-                                val scale = (maxRenderSide.toFloat() / maxOf(pageW, pageH).toFloat()).coerceIn(1f, 2f)
-                                val bmpW = (pageW * scale).toInt().coerceIn(320, maxRenderSide)
-                                val bmpH = (pageH * scale).toInt().coerceIn(320, maxRenderSide)
-                                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-                                try {
-                                    bmp.eraseColor(Color.WHITE)
-                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    mergedPages++
-                                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, mergedPages).create()
-                                    val outPage = pdfDocument.startPage(pageInfo)
-                                    val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
-                                    outPage.canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
-                                    pdfDocument.finishPage(outPage)
-                                } finally {
-                                    bmp.recycle()
+                synchronized(pdfRendererLock) {
+                    val pfd = ParcelFileDescriptor.open(srcFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pfd.use { descriptor ->
+                        PdfRenderer(descriptor).use { renderer ->
+                            val count = renderer.pageCount
+                            for (pageIdx in 0 until count) {
+                                renderer.openPage(pageIdx).use { page ->
+                                    val pageW = page.width.coerceAtLeast(1)
+                                    val pageH = page.height.coerceAtLeast(1)
+                                    val scale = (maxRenderSide.toFloat() / maxOf(pageW, pageH).toFloat()).coerceIn(1f, 2f)
+                                    val bmpW = (pageW * scale).toInt().coerceIn(320, maxRenderSide)
+                                    val bmpH = (pageH * scale).toInt().coerceIn(320, maxRenderSide)
+                                    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                                    try {
+                                        bmp.eraseColor(Color.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        mergedPages++
+                                        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, mergedPages).create()
+                                        val outPage = pdfDocument.startPage(pageInfo)
+                                        val dest = RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                                        outPage.canvas.drawBitmap(bmp, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+                                        pdfDocument.finishPage(outPage)
+                                    } finally {
+                                        bmp.recycle()
+                                    }
                                 }
+                                val frac = baseProgress + sliceWeight * ((pageIdx + 1).toFloat() / count.coerceAtLeast(1))
+                                onProgress(frac.coerceIn(0.05f, 0.96f), "Merging ${srcFile.name} (${pageIdx + 1}/$count)…")
                             }
-                            val frac = baseProgress + sliceWeight * ((pageIdx + 1).toFloat() / count.coerceAtLeast(1))
-                            onProgress(frac.coerceIn(0.05f, 0.96f), "Merging ${srcFile.name} (${pageIdx + 1}/$count)…")
                         }
                     }
                 }

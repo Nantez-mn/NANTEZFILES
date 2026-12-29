@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,34 +41,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.WifiTethering
 import com.example.media.AudioPlaybackController
 import com.example.media.AudioPlaybackState
@@ -119,9 +109,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import com.example.ui.components.ShareMethodDialog
-import kotlinx.coroutines.delay
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -133,9 +121,6 @@ import com.example.model.ManagedFile
 import com.example.ui.screens.AppInspectorScreen
 import com.example.ui.screens.BrowserScope
 import com.example.ui.screens.ConverterHubScreen
-import com.example.ui.screens.DocumentEditorScreen
-import com.example.ui.screens.DocumentViewerHubScreen
-import com.example.ui.screens.EditorKind
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.FilePreviewScreen
 import com.example.ui.screens.FilesHomeScreen
@@ -157,8 +142,6 @@ private const val ROUTE_CONVERTER = "converter"
 private const val ROUTE_MEDIA_STUDIO = "media_studio"
 private const val ROUTE_TRASH = "trash"
 private const val ROUTE_PREVIEW = "preview"
-private const val ROUTE_DOC_VIEWER = "doc_viewer"
-private const val ROUTE_EDITOR = "editor"
 private const val ROUTE_APP_INSPECTOR = "app_inspector"
 private const val ROUTE_FILE_SHARE = "file_share"
 
@@ -190,9 +173,6 @@ fun VioletFilesApp(
     var recentlyDeletedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingInternalRelDir by remember { mutableStateOf<String?>(null) }
     var mediaStudioInitialCutFile by remember { mutableStateOf<ManagedFile?>(null) }
-    var editorTargetFileId by rememberSaveable { mutableStateOf<String?>(null) }
-    var editorNewKind by rememberSaveable { mutableStateOf<EditorKind?>(null) }
-    var editorTemplateId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingTransferDialog by remember { mutableStateOf<Pair<List<ManagedFile>, Boolean>?>(null) }
     var pendingMoveToSafeFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
     var pendingShareMethodFiles by remember { mutableStateOf<List<ManagedFile>?>(null) }
@@ -202,52 +182,6 @@ fun VioletFilesApp(
     var externalOpenedFile by remember { mutableStateOf<ManagedFile?>(null) }
     var promptedOnStartup by rememberSaveable { mutableStateOf(false) }
     var promptedRuntimeMedia by rememberSaveable { mutableStateOf(false) }
-    var isBatteryUnrestricted by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-            } else true
-        )
-    }
-
-    fun refreshBatteryOptimizationState() {
-        isBatteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-        } else true
-    }
-
-    fun requestBatteryExemption(silentIfAllowed: Boolean = false) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
-            isBatteryUnrestricted = true
-            if (!silentIfAllowed) {
-                Toast.makeText(context, "Background battery run is already Unrestricted", Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        val directIntent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching {
-            context.startActivity(directIntent)
-        }.onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
-            }.onFailure {
-                Toast.makeText(context, "Open Settings > Battery to set Unrestricted", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
 
     // Android 11+ All Files Access (MANAGE_EXTERNAL_STORAGE) Settings launcher
     val manageAllFilesLauncher = rememberLauncherForActivityResult(
@@ -291,7 +225,6 @@ fun VioletFilesApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.onResumeCheckPermission()
-                refreshBatteryOptimizationState()
                 if (promptedOnStartup && !promptedRuntimeMedia && !StoragePermissions.hasMediaAccess(context)) {
                     promptedRuntimeMedia = true
                     runtimeMediaLauncher.launch(StoragePermissions.runtimeMediaPermissions())
@@ -300,18 +233,6 @@ fun VioletFilesApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // Silent background delta refresh every 30 seconds while app is resumed
-    LaunchedEffect(lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(30_000L)
-                if (StoragePermissions.hasAllFilesAccess(context) || StoragePermissions.hasMediaAccess(context)) {
-                    viewModel.performQuickTabRefresh(silent = true)
-                }
-            }
-        }
     }
 
     LaunchedEffect(Unit) {
@@ -398,16 +319,6 @@ fun VioletFilesApp(
         }
     }
 
-    LaunchedEffect(audioState.isPlaying) {
-        if (audioState.isPlaying && !isBatteryUnrestricted) {
-            val uiPrefs = context.getSharedPreferences("nantez_ui_prefs", Context.MODE_PRIVATE)
-            if (!uiPrefs.getBoolean("prompted_battery_opt_once", false)) {
-                uiPrefs.edit().putBoolean("prompted_battery_opt_once", true).apply()
-                requestBatteryExemption(silentIfAllowed = true)
-            }
-        }
-    }
-
     LaunchedEffect(audioState.currentFile?.id, currentRoute) {
         val activeMedia = audioState.currentFile
         if (currentRoute == ROUTE_PREVIEW &&
@@ -440,17 +351,6 @@ fun VioletFilesApp(
         navController.navigate(ROUTE_CONVERTER)
     }
 
-    fun navigateToEditor(
-        file: ManagedFile? = null,
-        newKind: EditorKind? = null,
-        templateId: String? = null
-    ) {
-        editorTargetFileId = file?.id
-        editorNewKind = newKind
-        editorTemplateId = templateId
-        navController.navigate(ROUTE_EDITOR)
-    }
-
     VioletFilesTheme(
         themeMode = uiState.themeMode,
         customAccentArgb = uiState.customAccentArgb
@@ -477,7 +377,7 @@ fun VioletFilesApp(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "File Manager, Viewer, Editors & Converter",
+                                text = "Fast File Manager, Share & Converter",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -588,99 +488,6 @@ fun VioletFilesApp(
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
-                        Text(
-                            text = "Document Viewer & Editors",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Document Viewer (All Docs)") },
-                            icon = { Icon(Icons.Rounded.MenuBook, null, tint = MaterialTheme.colorScheme.primary) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navController.navigate(ROUTE_DOC_VIEWER)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_doc_viewer")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Document Editors Hub") },
-                            icon = { Icon(Icons.Rounded.EditNote, null, tint = MaterialTheme.colorScheme.primary) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, null)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_editors_hub")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Word Editor (.docx)") },
-                            icon = { Icon(Icons.Rounded.Description, null) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, EditorKind.WORD)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_word_editor")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("PDF Editor (.pdf)") },
-                            icon = { Icon(Icons.Rounded.PictureAsPdf, null) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, EditorKind.PDF)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_pdf_editor")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Excel & Sheet Editor") },
-                            icon = { Icon(Icons.Rounded.TableChart, null) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, EditorKind.EXCEL)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_excel_editor")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Slides Editor (.pptx)") },
-                            icon = { Icon(Icons.Rounded.Slideshow, null) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, EditorKind.SLIDES, "pptx_pitch")
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_slides_editor")
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("TeXmaker LaTeX (.tex)") },
-                            icon = { Icon(Icons.Rounded.Code, null) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                navigateToEditor(null, EditorKind.LATEX, "latex_article")
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_latex_editor")
-                        )
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-
                         if (!uiState.hasAllFilesAccess) {
                             NavigationDrawerItem(
                                 label = { Text("Grant All Files Access") },
@@ -703,25 +510,6 @@ fun VioletFilesApp(
                                 viewModel.performManualScan()
                             },
                             modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Allow Background Battery Run") },
-                            badge = {
-                                Text(
-                                    text = if (isBatteryUnrestricted) "Allowed" else "Restricted",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isBatteryUnrestricted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            icon = { Icon(Icons.Rounded.BatteryChargingFull, null, tint = MaterialTheme.colorScheme.primary) },
-                            selected = false,
-                            onClick = {
-                                scope.launch { drawerState.close() }
-                                requestBatteryExemption(silentIfAllowed = false)
-                            },
-                            modifier = Modifier
-                                .padding(horizontal = 12.dp)
-                                .testTag("drawer_battery_unrestricted")
                         )
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -898,8 +686,6 @@ fun VioletFilesApp(
                             onSelectAll = viewModel::selectAll,
                             onDeleteFiles = viewModel::deleteFiles,
                             onPreviewFile = ::navigateToPreview,
-                            onEditFile = { file -> navigateToEditor(file, null) },
-                            onOpenCreateHub = { navigateToEditor(null, null) },
                             onConvertFile = ::navigateToConverter,
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
@@ -910,7 +696,6 @@ fun VioletFilesApp(
                             onShareFiles = ::shareFiles,
                             onOpenExternal = ::openExternal,
                             onDeleteFile = { viewModel.deleteFiles(listOf(it)) },
-                            onCreateQuickDoc = { name, body -> viewModel.createQuickDocument(name, body) },
                             hasMiniAudioBar = audioState.currentFile != null,
                             activeAudioId = audioState.currentFile?.id,
                             isAudioPlaying = audioState.isPlaying,
@@ -961,7 +746,6 @@ fun VioletFilesApp(
                             onManualRescan = { viewModel.performQuickTabRefresh() },
                             onCreateFolder = viewModel::createSubfolder,
                             onPreviewFile = ::navigateToPreview,
-                            onEditFile = { file -> navigateToEditor(file, null) },
                             onConvertFile = ::navigateToConverter,
                             onBatchImagesToPdf = { imgs ->
                                 viewModel.selectBatchForConverter(imgs)
@@ -1014,7 +798,6 @@ fun VioletFilesApp(
                             onUnlockWithPin = viewModel::unlockSafeFolder,
                             onLockNow = viewModel::lockSafeFolder,
                             onPreviewFile = ::navigateToPreview,
-                            onEditFile = { file -> navigateToEditor(file, null) },
                             onConvertFile = ::navigateToConverter,
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
@@ -1184,61 +967,6 @@ fun VioletFilesApp(
                         )
                     }
 
-                    composable(ROUTE_DOC_VIEWER) {
-                        DocumentViewerHubScreen(
-                            uiState = uiState,
-                            onBack = { navController.popBackStack() },
-                            onOpenViewer = ::navigateToPreview,
-                            onOpenEditor = { file -> navigateToEditor(file, null) },
-                            onOpenNewEditor = { ext ->
-                                val kind = when (ext.lowercase()) {
-                                    "pdf" -> EditorKind.PDF
-                                    "docx", "doc" -> EditorKind.WORD
-                                    "xlsx", "csv", "tsv" -> EditorKind.EXCEL
-                                    "pptx", "ppt" -> EditorKind.SLIDES
-                                    "tex", "ltx" -> EditorKind.LATEX
-                                    else -> EditorKind.TEXT
-                                }
-                                navigateToEditor(null, kind)
-                            }
-                        )
-                    }
-
-                    composable(ROUTE_EDITOR) {
-                        val target = editorTargetFileId?.let { id ->
-                            (uiState.files + uiState.safeFiles + conversionState.latestOutputs)
-                                .firstOrNull { it.id == id }
-                        }
-                        DocumentEditorScreen(
-                            uiState = uiState,
-                            initialFile = target,
-                            initialNewKind = editorNewKind,
-                            initialTemplateId = editorTemplateId,
-                            fileRepository = viewModel.fileRepository,
-                            onBack = { navController.popBackStack() },
-                            onSelectFileToEdit = { file ->
-                                editorTargetFileId = file.id
-                                editorNewKind = null
-                                editorTemplateId = null
-                            },
-                            onStartNewDocument = { kind, tplId ->
-                                editorTargetFileId = null
-                                editorNewKind = kind
-                                editorTemplateId = tplId
-                            },
-                            onSwitchToHub = {
-                                editorTargetFileId = null
-                                editorNewKind = null
-                                editorTemplateId = null
-                            },
-                            onSavedFile = { savedFile, message ->
-                                viewModel.registerEditedFile(savedFile, message)
-                                editorTargetFileId = savedFile.absolutePath
-                                editorTemplateId = null
-                            }
-                        )
-                    }
-
                     composable(ROUTE_PREVIEW) {
                         val allCombined = (uiState.files +
                             uiState.safeFiles +
@@ -1335,7 +1063,6 @@ fun VioletFilesApp(
                                     previewSessionPlaylist = emptyList()
                                     navController.popBackStack()
                                 },
-                                onEdit = { f -> navigateToEditor(f, null) },
                                 onConvert = ::navigateToConverter,
                                 onQuickConvert = { f, fmt -> viewModel.runSingleConversion(f, fmt) },
                                 onSaveImageCopy = { f, b, s -> viewModel.saveAdjustedImage(f, b, s) },

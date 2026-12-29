@@ -103,11 +103,6 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val EDITABLE_DOCUMENT_EXTENSIONS = setOf(
-    "pdf", "docx", "xlsx", "pptx", "csv", "tsv", "txt", "md", "markdown",
-    "html", "htm", "json", "xml", "log", "tex", "ltx", "bib", "cls", "sty"
-)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ManagedFileRow(
@@ -117,7 +112,6 @@ fun ManagedFileRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onPreview: () -> Unit,
-    onEdit: () -> Unit = {},
     onConvert: () -> Unit,
     onToggleStar: () -> Unit,
     onRename: () -> Unit,
@@ -282,7 +276,6 @@ fun ManagedFileRow(
                         expanded = menuExpanded,
                         onDismiss = { menuExpanded = false },
                         onPreview = onPreview,
-                        onEdit = onEdit,
                         onConvert = onConvert,
                         onToggleStar = onToggleStar,
                         onRename = onRename,
@@ -361,7 +354,6 @@ fun FileOverflowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     onPreview: () -> Unit,
-    onEdit: () -> Unit = {},
     onConvert: () -> Unit,
     onToggleStar: () -> Unit,
     onRename: () -> Unit,
@@ -377,7 +369,6 @@ fun FileOverflowMenu(
     onEditImage: (() -> Unit)? = null,
     onTogglePin: (() -> Unit)? = null
 ) {
-    val isEditableDoc = file.extension.lowercase() in EDITABLE_DOCUMENT_EXTENSIONS
     val isImageFile = file.extension.lowercase() in setOf("png", "jpg", "jpeg", "webp", "bmp", "heic", "heif", "gif")
     val menuScrollState = rememberScrollState()
     var isTouchingMenu by remember(expanded) { mutableStateOf(false) }
@@ -422,13 +413,6 @@ fun FileOverflowMenu(
                 text = { Text("Edits") },
                 leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.primary) },
                 onClick = { onDismiss(); onEditImage() }
-            )
-        }
-        if (isEditableDoc) {
-            DropdownMenuItem(
-                text = { Text("Edit in document editor") },
-                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = MaterialTheme.colorScheme.primary) },
-                onClick = { onDismiss(); onEdit() }
             )
         }
         DropdownMenuItem(

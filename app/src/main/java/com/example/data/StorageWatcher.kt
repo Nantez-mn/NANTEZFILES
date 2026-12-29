@@ -48,6 +48,8 @@ class StorageWatcher(
 
     fun stop() {
         isStarted = false
+        deltaRunnable?.let { mainHandler.removeCallbacks(it) }
+        deltaRunnable = null
         mediaObserver?.let {
             runCatching { context.contentResolver.unregisterContentObserver(it) }
         }
@@ -65,7 +67,7 @@ class StorageWatcher(
             val cutoff = now - 5_000L
             recentEventTimestamps.entries.removeIf { it.value < cutoff }
         }
-        return prev == null || (now - prev) >= 650L
+        return prev == null || (now - prev) >= 1_200L
     }
 
     private val lastDeltaEpochSec = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() / 1000L - 30L)
@@ -80,7 +82,7 @@ class StorageWatcher(
             }
         }
         deltaRunnable = r
-        mainHandler.postDelayed(r, 850L)
+        mainHandler.postDelayed(r, 1_500L)
     }
 
     private fun registerMediaContentObserver() {
@@ -146,15 +148,6 @@ class StorageWatcher(
                 val f = File(extRoot, rel)
                 if (f.exists() && f.isDirectory) dirsToWatch.add(f)
             }
-            // Watch top-level user directories inside Download & Documents too
-            File(extRoot, Environment.DIRECTORY_DOWNLOADS).listFiles()
-                ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                ?.take(25)
-                ?.forEach { dirsToWatch.add(it) }
-            File(extRoot, Environment.DIRECTORY_DOCUMENTS).listFiles()
-                ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                ?.take(25)
-                ?.forEach { dirsToWatch.add(it) }
         }
 
         val eventMask = FileObserver.CREATE or
