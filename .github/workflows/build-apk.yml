@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -31,8 +33,21 @@ jobs:
             gradle assembleDebug --no-configuration-cache
           fi
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug
-          path: "**/build/outputs/apk/debug/*.apk"
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t APK_FILES < <(find . -path "*/build/outputs/apk/debug/*.apk" -type f)
+          if [ "${#APK_FILES[@]}" -eq 0 ]; then
+            echo "No APK found!"
+            exit 1
+          fi
+          TAG="build-${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${APK_FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${APK_FILES[@]}" \
+              --title "NANTEZFILES Build #${{ github.run_number }}" \
+              --notes "Automated APK build from commit ${{ github.sha }}." \
+              --latest
+          fi
