@@ -70,6 +70,8 @@ data class MediaStudioUiState(
 data class FilesUiState(
     val files: List<ManagedFile> = emptyList(),
     val recentFiles: List<ManagedFile> = emptyList(),
+    val recentAllFiles: List<ManagedFile> = emptyList(),
+    val categoryFiles: Map<FileCategory, List<ManagedFile>> = emptyMap(),
     val starredFiles: List<ManagedFile> = emptyList(),
     val safeFiles: List<ManagedFile> = emptyList(),
     val trashItems: List<TrashItemEntity> = emptyList(),
@@ -182,6 +184,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private data class LibrarySnapshot(
         val sortedRegular: List<ManagedFile> = emptyList(),
         val recentFiles: List<ManagedFile> = emptyList(),
+        val recentAllSorted: List<ManagedFile> = emptyList(),
+        val categoryFiles: Map<FileCategory, List<ManagedFile>> = emptyMap(),
         val sortedStarred: List<ManagedFile> = emptyList(),
         val sortedSafe: List<ManagedFile> = emptyList(),
         val categorySummaries: Map<FileCategory, CategorySummary> = emptyMap(),
@@ -200,10 +204,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val categories = FileCategory.entries
         val catCounts = IntArray(categories.size)
         val catBytes = LongArray(categories.size)
+        val catBuckets = Array(categories.size) { ArrayList<ManagedFile>() }
         var totalIndexed = 0L
 
+        val seenIds = HashSet<String>(all.size * 2 + 4)
         for (file in all) {
             if (file.sizeBytes <= 0L) continue
+            if (!seenIds.add(file.id)) continue
             if (file.isInSafeFolder) {
                 safe.add(file)
             } else {
@@ -214,26 +221,41 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 val catOrd = file.category.ordinal
                 catCounts[catOrd]++
                 catBytes[catOrd] += file.sizeBytes
+                catBuckets[catOrd].add(file)
                 if (file.isInDownloads && file.category != FileCategory.DOWNLOADS) {
                     val dlOrd = FileCategory.DOWNLOADS.ordinal
                     catCounts[dlOrd]++
                     catBytes[dlOrd] += file.sizeBytes
+                    catBuckets[dlOrd].add(file)
                 }
             }
         }
 
         val summaries = LinkedHashMap<FileCategory, CategorySummary>(categories.size)
-        for (cat in categories) {
-            summaries[cat] = CategorySummary(cat, catCounts[cat.ordinal], catBytes[cat.ordinal])
-        }
-
+        val sortedCategories = LinkedHashMap<FileCategory, List<ManagedFile>>(categories.size)
         val homeSort = scopeSorts["HOME"] ?: _sortOption.value
+        val recentSort = scopeSorts["RECENT"] ?: homeSort
         val starredSort = scopeSorts["STARRED"] ?: homeSort
         val safeSort = scopeSorts["SAFE"] ?: homeSort
 
+        for (cat in categories) {
+            val ord = cat.ordinal
+            summaries[cat] = CategorySummary(cat, catCounts[ord], catBytes[ord])
+            val catSort = scopeSorts[cat.name] ?: homeSort
+            sortedCategories[cat] = sortFiles(catBuckets[ord], catSort, randomSeed)
+        }
+
+        val sortedRegular = sortFiles(regular, homeSort, randomSeed)
+        val recentAllSorted = if (recentSort == homeSort) sortedRegular else sortFiles(regular, recentSort, randomSeed)
+        val sortedAudio = sortedCategories[FileCategory.AUDIO].orEmpty()
+        latestSortedAudioLibrary = sortedAudio
+        AudioPlaybackController.hydrateQueueFromLibrary(sortedAudio)
+
         LibrarySnapshot(
-            sortedRegular = sortFiles(regular, homeSort, randomSeed),
+            sortedRegular = sortedRegular,
             recentFiles = regular.take(12),
+            recentAllSorted = recentAllSorted,
+            categoryFiles = sortedCategories,
             sortedStarred = sortFiles(starred, starredSort, randomSeed),
             sortedSafe = sortFiles(safe, safeSort, randomSeed),
             categorySummaries = summaries,
@@ -337,6 +359,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         FilesUiState(
             files = filtered,
             recentFiles = snapshot.recentFiles,
+            recentAllFiles = snapshot.recentAllSorted,
+            categoryFiles = snapshot.categoryFiles,
             starredFiles = snapshot.sortedStarred,
             safeFiles = snapshot.sortedSafe,
             trashItems = aux.trash,
@@ -388,22 +412,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         AudioPlaybackController.setStaleFileHandler { missing ->
             pruneStaleCachedFile(missing)
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             fileRepository.allFilesFlow.collect { all ->
                 val starredIds = all.asSequence()
                     .filter { it.isStarred }
                     .map { it.id }
                     .toHashSet()
                 AudioPlaybackController.syncStarredState(starredIds)
-
-                val audioSort = _scopeSorts.value["AUDIO"] ?: _sortOption.value
-                val sortedAudio = sortFiles(
-                    all.filter { !it.isInSafeFolder && com.example.ui.components.MediaFormats.isAudio(it) },
-                    audioSort,
-                    _randomSeed.value
-                )
-                latestSortedAudioLibrary = sortedAudio
-                AudioPlaybackController.hydrateQueueFromLibrary(sortedAudio)
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -729,10 +744,12 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
      * Guaranteed NO full-storage rescan.
      */
     fun deleteFiles(files: List<ManagedFile>) {
+        if (files.isEmpty()) return
         viewModelScope.launch {
-            val deletedIds = files.map { it.id }.toSet()
+            val uniqueFiles = files.distinctBy { it.id }
+            val deletedIds = uniqueFiles.map { it.id }.toSet()
             AudioPlaybackController.stopIfDeleted(deletedIds)
-            val moved = fileRepository.moveFilesToTrashWithoutRescan(files)
+            val moved = fileRepository.moveFilesToTrashWithoutRescan(uniqueFiles)
             _selectedIds.value = _selectedIds.value - deletedIds
             if (moved > 0) {
                 _events.emit(if (moved == 1) "Moved to Trash" else "Moved $moved to Trash")
@@ -1202,21 +1219,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     fun moveFilesToSafeFolder(files: List<ManagedFile>) {
         if (files.isEmpty()) return
         viewModelScope.launch {
-            val ids = files.map { it.id }.toSet()
+            val uniqueFiles = files.distinctBy { it.id }
+            val ids = uniqueFiles.map { it.id }.toSet()
             AudioPlaybackController.stopIfDeleted(ids)
-            var movedCount = 0
-            var lastErr: String? = null
-            for (file in files) {
-                if (file.isInSafeFolder) continue
-                fileRepository.moveToSafeFolder(file)
-                    .onSuccess { movedCount++ }
-                    .onFailure { lastErr = it.message }
-            }
+            val (movedCount, lastErr) = fileRepository.moveFilesToSafeFolder(uniqueFiles)
             _selectedIds.value = _selectedIds.value - ids
             when {
                 movedCount == 1 -> _events.emit("Moved to Safe Folder")
                 movedCount > 1 -> _events.emit("Moved $movedCount files to Safe Folder")
-                lastErr != null -> _events.emit(lastErr ?: "Failed to move file")
+                lastErr != null -> _events.emit(lastErr)
             }
         }
     }
@@ -1225,14 +1236,10 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setSafePin(pin)
             _isSafeUnlocked.value = true
-            val ids = files.map { it.id }.toSet()
+            val uniqueFiles = files.distinctBy { it.id }
+            val ids = uniqueFiles.map { it.id }.toSet()
             AudioPlaybackController.stopIfDeleted(ids)
-            var movedCount = 0
-            for (file in files) {
-                if (!file.isInSafeFolder) {
-                    fileRepository.moveToSafeFolder(file).onSuccess { movedCount++ }
-                }
-            }
+            val (movedCount, _) = fileRepository.moveFilesToSafeFolder(uniqueFiles)
             _selectedIds.value = _selectedIds.value - ids
             _events.emit(
                 when {

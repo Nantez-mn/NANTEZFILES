@@ -150,14 +150,17 @@ fun FileTypeBadgeIcon(
         val safeVideoCover = videoCover?.takeIf { !it.isRecycled }
         when {
             isImage -> {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(FileUtils.bestReadableUri(file))
+                val imageRequest = remember(cacheKey, targetPx, file.uriString, file.mediaContentUri) {
+                    ImageRequest.Builder(context)
+                        .data(FileUtils.fastDisplayUri(file))
                         .size(targetPx)
                         .bitmapConfig(if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
                         .allowRgb565(IS_CONSTRAINED_THUMB_DEVICE)
                         .crossfade(false)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = file.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
@@ -236,31 +239,35 @@ fun RecentCardPreview(
             if (failedThumbCache.get("pdf_$cacheKey") == true) return@LaunchedEffect
             pdfPreview = withContext(Dispatchers.IO) {
                 pdfCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
-                val rendered = runCatching {
-                    synchronized(PdfEngine.pdfRendererLock) {
-                        val pfd = openPdfDescriptor(context, file) ?: return@synchronized null
-                        val targetW = if (compactThumb) 200 else 280
-                        val targetH = if (compactThumb) 270 else 380
-                        pfd.use { descriptor ->
-                            PdfRenderer(descriptor).use { renderer ->
-                                if (renderer.pageCount > 0) {
-                                    renderer.openPage(0).use { page ->
-                                        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                                        bmp.eraseColor(android.graphics.Color.WHITE)
-                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        val stored = if (IS_CONSTRAINED_THUMB_DEVICE) {
-                                            runCatching { bmp.copy(Bitmap.Config.RGB_565, false) }.getOrNull() ?: bmp
-                                        } else bmp
-                                        pdfCoverCache.put(cacheKey, stored)
-                                        stored
-                                    }
-                                } else null
+                pdfThumbSemaphore.withPermit {
+                    coroutineContext.ensureActive()
+                    pdfCoverCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
+                    val rendered = runCatching {
+                        synchronized(PdfEngine.pdfRendererLock) {
+                            val pfd = openPdfDescriptor(context, file) ?: return@synchronized null
+                            val targetW = if (compactThumb) 200 else 280
+                            val targetH = if (compactThumb) 270 else 380
+                            pfd.use { descriptor ->
+                                PdfRenderer(descriptor).use { renderer ->
+                                    if (renderer.pageCount > 0) {
+                                        renderer.openPage(0).use { page ->
+                                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                            bmp.eraseColor(android.graphics.Color.WHITE)
+                                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            val stored = if (IS_CONSTRAINED_THUMB_DEVICE) {
+                                                runCatching { bmp.copy(Bitmap.Config.RGB_565, false) }.getOrNull() ?: bmp
+                                            } else bmp
+                                            pdfCoverCache.put(cacheKey, stored)
+                                            stored
+                                        }
+                                    } else null
+                                }
                             }
                         }
-                    }
-                }.getOrNull()
-                if (rendered == null) failedThumbCache.put("pdf_$cacheKey", true)
-                rendered
+                    }.getOrNull()
+                    if (rendered == null) failedThumbCache.put("pdf_$cacheKey", true)
+                    rendered
+                }
             }
         } else if (isVideo) {
             val currentCover = videoCover
@@ -278,14 +285,17 @@ fun RecentCardPreview(
         val safePdfPreview = pdfPreview?.takeIf { !it.isRecycled }
         when {
             isImage -> {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(FileUtils.bestReadableUri(file))
+                val imageRequest = remember(cacheKey, targetDim, file.uriString, file.mediaContentUri) {
+                    ImageRequest.Builder(context)
+                        .data(FileUtils.fastDisplayUri(file))
                         .size(targetDim)
                         .bitmapConfig(if (IS_CONSTRAINED_THUMB_DEVICE) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
                         .allowRgb565(IS_CONSTRAINED_THUMB_DEVICE)
                         .crossfade(false)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = file.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -420,9 +430,10 @@ private fun diskThumbFile(context: Context, cacheKey: String, maxDimPx: Int): Fi
         thumbDirReady = true
     }
     val h1 = cacheKey.hashCode().toUInt().toString(16)
-    val h2 = cacheKey.length.toString(16)
+    val h2 = cacheKey.reversed().hashCode().toUInt().toString(16)
+    val h3 = cacheKey.length.toString(16)
     val bucket = resolutionBucket(maxDimPx)
-    return File(dir, "vt_${h1}_${h2}_b${bucket}.jpg")
+    return File(dir, "vt_${h1}_${h2}_${h3}_b${bucket}.jpg")
 }
 
 private fun decodeDiskThumb(thumbFile: File): Bitmap? {
@@ -695,6 +706,7 @@ private val fullVideoCoverCache = object : LruCache<String, Bitmap>(MAX_FULL_VID
 
 private val failedThumbCache = LruCache<String, Boolean>(256)
 
-// Serialize native video thumbnail decoding to avoid MediaMetadataRetriever contention and memory spikes
-private val thumbSemaphore = Semaphore(1)
+// Bound native video thumbnail decoding to avoid contention and memory spikes while keeping scrolling responsive
+private val thumbSemaphore = Semaphore(if (IS_CONSTRAINED_THUMB_DEVICE) 1 else 2)
+private val pdfThumbSemaphore = Semaphore(1)
 

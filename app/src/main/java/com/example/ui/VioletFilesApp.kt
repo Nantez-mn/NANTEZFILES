@@ -170,6 +170,7 @@ fun VioletFilesApp(
     var previewTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var activePreviewSortScopeKey by rememberSaveable { mutableStateOf("HOME") }
     var previewSessionPlaylist by remember { mutableStateOf<List<ManagedFile>>(emptyList()) }
+    var previewPlaylistExplicit by remember { mutableStateOf(false) }
     var recentlyDeletedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingInternalRelDir by remember { mutableStateOf<String?>(null) }
     var mediaStudioInitialCutFile by remember { mutableStateOf<ManagedFile?>(null) }
@@ -267,10 +268,26 @@ fun VioletFilesApp(
         shareFiles(listOf(file))
     }
 
-    fun navigateToPreview(file: ManagedFile) {
-        previewSessionPlaylist = emptyList()
+    fun navigateToPreview(file: ManagedFile, sessionList: List<ManagedFile> = emptyList()) {
+        recentlyDeletedIds = emptySet()
+        if (sessionList.isNotEmpty()) {
+            val cleaned = sessionList.distinctBy { it.id }
+            previewSessionPlaylist = if (cleaned.any { it.id == file.id }) cleaned else listOf(file) + cleaned
+            previewPlaylistExplicit = true
+        } else {
+            previewSessionPlaylist = emptyList()
+            previewPlaylistExplicit = false
+        }
         previewTargetId = file.id
         navController.navigate(ROUTE_PREVIEW)
+    }
+
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != ROUTE_PREVIEW) {
+            if (recentlyDeletedIds.isNotEmpty()) recentlyDeletedIds = emptySet()
+            if (previewSessionPlaylist.isNotEmpty()) previewSessionPlaylist = emptyList()
+            if (previewPlaylistExplicit) previewPlaylistExplicit = false
+        }
     }
 
     fun openUnzippedFolder(relDir: String) {
@@ -333,7 +350,7 @@ fun VioletFilesApp(
             } else null
             // Only let background player auto-advance when the user is already viewing audio/video
             if (curPreview != null && (MediaFormats.isAudio(curPreview) || MediaFormats.isVideo(curPreview)) && !audioState.isVideo) {
-                if (MediaFormats.isAudio(curPreview)) {
+                if (MediaFormats.isAudio(curPreview) && (!previewPlaylistExplicit || previewSessionPlaylist.any { it.id == activeMedia.id })) {
                     previewTargetId = activeMedia.id
                 }
             }
@@ -685,7 +702,8 @@ fun VioletFilesApp(
                             onClearSelection = viewModel::clearSelection,
                             onSelectAll = viewModel::selectAll,
                             onDeleteFiles = viewModel::deleteFiles,
-                            onPreviewFile = ::navigateToPreview,
+                            onPreviewFile = { f -> navigateToPreview(f) },
+                            onPreviewFileWithList = { f, list -> navigateToPreview(f, list) },
                             onConvertFile = ::navigateToConverter,
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
@@ -745,7 +763,8 @@ fun VioletFilesApp(
                             onClearSelection = viewModel::clearSelection,
                             onManualRescan = { viewModel.performQuickTabRefresh() },
                             onCreateFolder = viewModel::createSubfolder,
-                            onPreviewFile = ::navigateToPreview,
+                            onPreviewFile = { f -> navigateToPreview(f) },
+                            onPreviewFileWithList = { f, list -> navigateToPreview(f, list) },
                             onConvertFile = ::navigateToConverter,
                             onBatchImagesToPdf = { imgs ->
                                 viewModel.selectBatchForConverter(imgs)
@@ -797,7 +816,8 @@ fun VioletFilesApp(
                             onSetupPin = viewModel::setupSafePin,
                             onUnlockWithPin = viewModel::unlockSafeFolder,
                             onLockNow = viewModel::lockSafeFolder,
-                            onPreviewFile = ::navigateToPreview,
+                            onPreviewFile = { f -> navigateToPreview(f) },
+                            onPreviewFileWithList = { f, list -> navigateToPreview(f, list) },
                             onConvertFile = ::navigateToConverter,
                             onToggleStar = viewModel::toggleStar,
                             onRenameFile = viewModel::renameFile,
@@ -982,6 +1002,7 @@ fun VioletFilesApp(
                         if (targetRaw == null) {
                             LaunchedEffect(Unit) {
                                 previewSessionPlaylist = emptyList()
+                                previewPlaylistExplicit = false
                                 navController.popBackStack()
                             }
                         } else {
@@ -1039,13 +1060,20 @@ fun VioletFilesApp(
                                 }
                                 base.filterNot { it.id in recentlyDeletedIds }
                             }
-                            LaunchedEffect(computedPlaylist) {
-                                if ((previewSessionPlaylist.isEmpty() || previewSessionPlaylist.size <= 1) && computedPlaylist.size > previewSessionPlaylist.size) {
+                            LaunchedEffect(computedPlaylist, previewPlaylistExplicit) {
+                                if (!previewPlaylistExplicit &&
+                                    (previewSessionPlaylist.isEmpty() || previewSessionPlaylist.size <= 1) &&
+                                    computedPlaylist.size > previewSessionPlaylist.size
+                                ) {
                                     previewSessionPlaylist = computedPlaylist
                                 }
                             }
-                            val playlist = remember(previewSessionPlaylist, computedPlaylist, latestById, recentlyDeletedIds) {
-                                val source = if (previewSessionPlaylist.isNotEmpty()) previewSessionPlaylist else computedPlaylist
+                            val playlist = remember(previewSessionPlaylist, previewPlaylistExplicit, computedPlaylist, latestById, recentlyDeletedIds) {
+                                val source = if (previewPlaylistExplicit || previewSessionPlaylist.isNotEmpty()) {
+                                    previewSessionPlaylist
+                                } else {
+                                    computedPlaylist
+                                }
                                 source
                                     .filterNot { it.id in recentlyDeletedIds }
                                     .map { latestById[it.id] ?: it }
@@ -1061,6 +1089,8 @@ fun VioletFilesApp(
                                 },
                                 onBack = {
                                     previewSessionPlaylist = emptyList()
+                                    previewPlaylistExplicit = false
+                                    recentlyDeletedIds = emptySet()
                                     navController.popBackStack()
                                 },
                                 onConvert = ::navigateToConverter,
@@ -1077,13 +1107,14 @@ fun VioletFilesApp(
                                 onOpenExternal = ::openExternal,
                                 onDeleteAndExit = { f ->
                                     val nextSibling = pickSiblingAfterDelete(playlist, f.id)
+                                    val remaining = playlist.filterNot { it.id == f.id }
                                     recentlyDeletedIds = recentlyDeletedIds + f.id
-                                    previewSessionPlaylist = playlist.filterNot { it.id == f.id }
+                                    previewSessionPlaylist = remaining
+                                    previewPlaylistExplicit = true
+                                    AudioPlaybackController.removeDeletedFromQueue(setOf(f.id))
                                     // Detach audio/video controller if deleting the currently active track.
                                     if (audioState.currentFile?.id == f.id) {
-                                        if (nextSibling != null && (MediaFormats.isVideo(nextSibling) || MediaFormats.isAudio(nextSibling))) {
-                                            previewTargetId = nextSibling.id
-                                        } else {
+                                        if (nextSibling == null || (!MediaFormats.isVideo(nextSibling) && !MediaFormats.isAudio(nextSibling))) {
                                             AudioPlaybackController.stopAndDismiss()
                                         }
                                     }
@@ -1092,6 +1123,8 @@ fun VioletFilesApp(
                                     } else {
                                         previewTargetId = null
                                         previewSessionPlaylist = emptyList()
+                                        previewPlaylistExplicit = false
+                                        recentlyDeletedIds = emptySet()
                                         navController.popBackStack()
                                     }
                                     viewModel.deleteFiles(listOf(f))
@@ -1292,7 +1325,7 @@ private fun MiniAudioPlayerBar(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val art = state.albumArt
+                val art = state.albumArt?.takeIf { !it.isRecycled }
                 if (art != null) {
                     Image(
                         bitmap = art.asImageBitmap(),

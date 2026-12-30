@@ -62,6 +62,7 @@ fun SafeFolderScreen(
     onUnlockWithPin: suspend (String) -> Boolean,
     onLockNow: () -> Unit,
     onPreviewFile: (ManagedFile) -> Unit,
+    onPreviewFileWithList: (ManagedFile, List<ManagedFile>) -> Unit = { f, _ -> onPreviewFile(f) },
     onConvertFile: (ManagedFile) -> Unit,
     onToggleStar: (ManagedFile) -> Unit,
     onRenameFile: (ManagedFile, String) -> Unit,
@@ -322,13 +323,13 @@ fun SafeFolderScreen(
                                 if (inSelectionMode) {
                                     selectedIds = if (isSelected) selectedIds - file.id else selectedIds + file.id
                                 } else {
-                                    onPreviewFile(file)
+                                    onPreviewFileWithList(file, uiState.safeFiles)
                                 }
                             },
                             onLongClick = {
                                 selectedIds = if (isSelected) selectedIds - file.id else selectedIds + file.id
                             },
-                            onPreview = { onPreviewFile(file) },
+                            onPreview = { onPreviewFileWithList(file, uiState.safeFiles) },
                             onConvert = { onConvertFile(file) },
                             onToggleStar = { onToggleStar(file) },
                             onRename = { pendingRename = file },

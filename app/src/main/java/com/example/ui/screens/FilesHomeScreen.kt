@@ -128,6 +128,7 @@ fun FilesHomeScreen(
     onSelectAll: (List<ManagedFile>) -> Unit = {},
     onDeleteFiles: (List<ManagedFile>) -> Unit = {},
     onPreviewFile: (ManagedFile) -> Unit,
+    onPreviewFileWithList: (ManagedFile, List<ManagedFile>) -> Unit = { f, _ -> onPreviewFile(f) },
     onConvertFile: (ManagedFile) -> Unit,
     onToggleStar: (ManagedFile) -> Unit,
     onRenameFile: (ManagedFile, String) -> Unit,
@@ -348,7 +349,7 @@ fun FilesHomeScreen(
                             )
                         }
                     } else {
-                        items(uiState.files, key = { it.id }) { file ->
+                        items(uiState.files, key = { it.id }, contentType = { "home_file_row" }) { file ->
                             val isSelected = uiState.selectedIds.contains(file.id)
                             ManagedFileRow(
                                 file = file,
@@ -363,7 +364,7 @@ fun FilesHomeScreen(
                                         val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
                                         onPlayAudio(file, audioQueue)
                                     } else {
-                                        onPreviewFile(file)
+                                        onPreviewFileWithList(file, uiState.files)
                                     }
                                 },
                                 onLongClick = { onToggleSelect(file.id) },
@@ -372,7 +373,7 @@ fun FilesHomeScreen(
                                         val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
                                         onPlayAudio(file, audioQueue)
                                     }
-                                    onPreviewFile(file)
+                                    onPreviewFileWithList(file, uiState.files)
                                 },
                                 onConvert = { onConvertFile(file) },
                                 onToggleStar = { onToggleStar(file) },
@@ -430,7 +431,7 @@ fun FilesHomeScreen(
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    items(uiState.recentFiles, key = { it.id }) { file ->
+                                    items(uiState.recentFiles, key = { it.id }, contentType = { "recent_card" }) { file ->
                                         RecentFileCard(
                                             file = file,
                                             onClick = {
@@ -438,7 +439,7 @@ fun FilesHomeScreen(
                                                     val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
                                                     onPlayAudio(file, audioQueue)
                                                 } else {
-                                                    onPreviewFile(file)
+                                                    onPreviewFileWithList(file, uiState.recentFiles)
                                                 }
                                             },
                                             onPreview = {
@@ -446,7 +447,7 @@ fun FilesHomeScreen(
                                                     val audioQueue = uiState.files.filter { MediaFormats.isAudio(it) }
                                                     onPlayAudio(file, audioQueue)
                                                 }
-                                                onPreviewFile(file)
+                                                onPreviewFileWithList(file, uiState.recentFiles)
                                             },
                                             onConvert = { onConvertFile(file) },
                                             onToggleStar = { onToggleStar(file) },
@@ -765,7 +766,7 @@ private fun TopSearchPillBar(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Search 'invoice'",
+                        text = "Search files",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

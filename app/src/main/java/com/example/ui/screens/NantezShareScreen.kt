@@ -844,11 +844,14 @@ private fun ShareQuickPreviewDialog(
                 ) {
                     when {
                         isImage -> {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(FileUtils.bestReadableUri(file))
+                            val imageReq = remember(file.id, file.lastModified, file.uriString, file.mediaContentUri) {
+                                ImageRequest.Builder(context)
+                                    .data(FileUtils.fastDisplayUri(file))
                                     .crossfade(false)
-                                    .build(),
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = imageReq,
                                 contentDescription = file.name,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()

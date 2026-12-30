@@ -1,8 +1,11 @@
 package com.example
 
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +29,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        applySmoothRefreshRate()
         handleIncomingIntent(intent)
         setContent {
             val filesViewModel: FilesViewModel = viewModel()
@@ -37,6 +41,27 @@ class MainActivity : ComponentActivity() {
                 externalViewMime = externalViewMime,
                 externalViewSignal = externalViewSignal
             )
+        }
+    }
+
+    private fun applySmoothRefreshRate() {
+        runCatching {
+            val dm = getSystemService(DisplayManager::class.java)
+            val activeDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight &&
+                        it.refreshRate <= 120.5f
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.modeId != currentMode.modeId && bestMode.refreshRate > currentMode.refreshRate) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
         }
     }
 

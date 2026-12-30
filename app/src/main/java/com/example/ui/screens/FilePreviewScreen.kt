@@ -472,7 +472,7 @@ fun FilePreviewScreen(
                         neighbors.forEach { adj ->
                             loader.enqueue(
                                 ImageRequest.Builder(context)
-                                    .data(FileUtils.bestReadableUri(adj))
+                                    .data(FileUtils.fastDisplayUri(adj))
                                     .size(targetPhotoSize)
                                     .precision(Precision.INEXACT)
                                     .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
@@ -557,12 +557,12 @@ fun FilePreviewScreen(
                                                     singleTapJob?.cancel()
                                                     singleTapJob = null
                                                     lastTapMs = 0L
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
                                                 } else if (edgeZone == 1 && hasNextPhoto) {
                                                     singleTapJob?.cancel()
                                                     singleTapJob = null
                                                     lastTapMs = 0L
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
                                                 } else {
                                                     val nowMs = System.currentTimeMillis()
                                                     if (nowMs - lastTapMs <= 280L) {
@@ -588,9 +588,9 @@ fun FilePreviewScreen(
                                                 }
                                             } else if (zoomScale <= 1.05f && !wasMultiTouch && !didTriggerSwipe && abs(accumDx) > abs(accumDy) * 1.2f) {
                                                 if (accumDx <= -hThreshold && hasNextPhoto) {
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
                                                 } else if (accumDx >= hThreshold && hasPrevPhoto) {
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
                                                 }
                                             }
                                             break
@@ -612,10 +612,10 @@ fun FilePreviewScreen(
                                             if (!didTriggerSwipe) {
                                                 if (accumDx <= -hThreshold && hasNextPhoto) {
                                                     didTriggerSwipe = true
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
                                                 } else if (accumDx >= hThreshold && hasPrevPhoto) {
                                                     didTriggerSwipe = true
-                                                    onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
                                                 }
                                             }
                                         }
@@ -627,15 +627,18 @@ fun FilePreviewScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(FileUtils.bestReadableUri(file))
+                        val photoRequest = remember(file.id, file.lastModified, targetPhotoSize, isLowRamPreview) {
+                            ImageRequest.Builder(context)
+                                .data(FileUtils.fastDisplayUri(file))
                                 .size(targetPhotoSize)
                                 .precision(Precision.INEXACT)
                                 .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
                                 .allowRgb565(isLowRamPreview)
                                 .crossfade(false)
-                                .build(),
+                                .build()
+                        }
+                        AsyncImage(
+                            model = photoRequest,
                             contentDescription = file.name,
                             contentScale = ContentScale.Fit,
                             filterQuality = FilterQuality.High,
@@ -693,7 +696,7 @@ fun FilePreviewScreen(
                                         enabled = hasPrevPhoto,
                                         onClick = {
                                             photoInteractTick++
-                                            if (hasPrevPhoto) onSelectSibling(siblingPlaylist[currentPhotoIdx - 1])
+                                            siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
                                         },
                                         modifier = Modifier.testTag("photo_prev_button")
                                     ) {
@@ -727,7 +730,7 @@ fun FilePreviewScreen(
                                         enabled = hasNextPhoto,
                                         onClick = {
                                             photoInteractTick++
-                                            if (hasNextPhoto) onSelectSibling(siblingPlaylist[currentPhotoIdx + 1])
+                                            siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
                                         },
                                         modifier = Modifier.testTag("photo_next_button")
                                     ) {
@@ -896,12 +899,14 @@ fun FilePreviewScreen(
                                 }
                             ) {
                                 Column {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "Page ${idx + 1}",
-                                        contentScale = ContentScale.FillWidth,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    if (!bmp.isRecycled) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Page ${idx + 1}",
+                                            contentScale = ContentScale.FillWidth,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                     Text(
                                         text = "Page ${idx + 1} of ${state.pages.size} · Hold 1.5s to copy text",
                                         style = MaterialTheme.typography.labelSmall,

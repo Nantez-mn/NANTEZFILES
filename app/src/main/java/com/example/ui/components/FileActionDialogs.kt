@@ -236,8 +236,9 @@ fun ManagedFileRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val sizeLabel = remember(file.sizeBytes) { FileUtils.formatFileSize(file.sizeBytes) }
                     Text(
-                        text = FileUtils.formatFileSize(file.sizeBytes),
+                        text = sizeLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

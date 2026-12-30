@@ -146,11 +146,18 @@ class AudioPlaybackService : Service() {
             } else {
                 0
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            val startedFg = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+                true
+            }.getOrDefault(false)
+            if (!startedFg) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                runCatching { nm?.notify(NOTIFICATION_ID, notification) }
+            }
         } else {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+            runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH) }
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIFICATION_ID, notification)
+            runCatching { nm?.notify(NOTIFICATION_ID, notification) }
         }
 
         return START_STICKY

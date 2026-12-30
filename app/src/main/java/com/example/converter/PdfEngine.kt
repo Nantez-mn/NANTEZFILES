@@ -50,25 +50,31 @@ object PdfEngine {
                 PdfRenderer(descriptor).use { renderer ->
                     val count = renderer.pageCount.coerceAtMost(maxPages)
                     for (i in 0 until count) {
-                        renderer.openPage(i).use { page ->
-                            val w = (page.width * scale).toInt().coerceIn(320, maxW)
-                            val h = (page.height * scale).toInt().coerceIn(320, maxH)
-                            // PdfRenderer requires ARGB_8888; down-convert to RGB_565 on low-RAM to halve retained RAM.
-                            val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            argb.eraseColor(Color.WHITE)
-                            page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            if (lowRam) {
-                                val compact = argb.copy(Bitmap.Config.RGB_565, false)
-                                if (compact != null) {
-                                    argb.recycle()
-                                    bitmaps.add(compact)
+                        val stopRendering = try {
+                            renderer.openPage(i).use { page ->
+                                val w = (page.width * scale).toInt().coerceIn(320, maxW)
+                                val h = (page.height * scale).toInt().coerceIn(320, maxH)
+                                // PdfRenderer requires ARGB_8888; down-convert to RGB_565 on low-RAM to halve retained RAM.
+                                val argb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                argb.eraseColor(Color.WHITE)
+                                page.render(argb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                if (lowRam) {
+                                    val compact = argb.copy(Bitmap.Config.RGB_565, false)
+                                    if (compact != null) {
+                                        argb.recycle()
+                                        bitmaps.add(compact)
+                                    } else {
+                                        bitmaps.add(argb)
+                                    }
                                 } else {
                                     bitmaps.add(argb)
                                 }
-                            } else {
-                                bitmaps.add(argb)
                             }
+                            false
+                        } catch (_: OutOfMemoryError) {
+                            true
                         }
+                        if (stopRendering) break
                     }
                 }
             }

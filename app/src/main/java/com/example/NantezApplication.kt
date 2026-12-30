@@ -30,9 +30,9 @@ class NantezApplication : Application(), ImageLoaderFactory {
                 MemoryCache.Builder(this)
                     .maxSizePercent(
                         when {
-                            isUltraLowRam -> 0.03
-                            isLowRam -> 0.05
-                            else -> 0.08
+                            isUltraLowRam -> 0.04
+                            isLowRam -> 0.08
+                            else -> 0.15
                         }
                     )
                     .build()
@@ -43,8 +43,8 @@ class NantezApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(
                         when {
                             isUltraLowRam -> 6L * 1024 * 1024
-                            isLowRam -> 10L * 1024 * 1024
-                            else -> 16L * 1024 * 1024
+                            isLowRam -> 12L * 1024 * 1024
+                            else -> 32L * 1024 * 1024
                         }
                     )
                     .build()

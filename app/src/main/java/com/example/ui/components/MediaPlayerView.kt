@@ -5,11 +5,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -247,10 +248,21 @@ private fun AudioMediaPlayerContent(
     ) { /* optional notification display permission */ }
 
     LaunchedEffect(file.id) {
-        val sameTrackInActiveQueue = audioState.currentFile?.id == file.id && audioState.playlist.isNotEmpty()
+        val sameTrackInActiveQueue = !audioState.isVideo && audioState.currentFile?.id == file.id && audioState.playlist.isNotEmpty()
         val effectiveQueue = if (sameTrackInActiveQueue) audioState.playlist else playlist
-        val effectiveTitle = if (sameTrackInActiveQueue) audioState.activeQueueTitle else "All Tracks"
-        AudioPlaybackController.playAudio(context, file, effectiveQueue, effectiveTitle)
+        val effectiveTitle = if (sameTrackInActiveQueue) {
+            audioState.activeQueueTitle
+        } else {
+            val distinctFolders = effectiveQueue.map { it.parentFolder }.distinct()
+            if (distinctFolders.size == 1 && distinctFolders.first().isNotBlank()) distinctFolders.first() else "All Tracks"
+        }
+        AudioPlaybackController.playAudio(
+            context = context,
+            file = file,
+            playlist = effectiveQueue,
+            queueTitle = effectiveTitle,
+            explicitQueue = playlist.isNotEmpty()
+        )
         if (!askedNotificationOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -263,13 +275,14 @@ private fun AudioMediaPlayerContent(
         }
     }
 
-    val activeFile = audioState.currentFile ?: file
-    val activeList = audioState.playlist.ifEmpty { playlist }
+    val isCurrentAudio = !audioState.isVideo && audioState.currentFile?.id == file.id
+    val activeFile = if (isCurrentAudio) audioState.currentFile ?: file else file
+    val activeList = if (isCurrentAudio && audioState.playlist.isNotEmpty()) audioState.playlist else playlist
     val currentIndex = remember(activeFile.id, activeList) {
         activeList.indexOfFirst { it.id == activeFile.id }
     }
-    val hasPrev = activeList.isNotEmpty()
-    val hasNext = activeList.isNotEmpty()
+    val hasPrev = activeList.size > 1
+    val hasNext = activeList.size > 1
 
     var isUserSeeking by remember(activeFile.id) { mutableStateOf(false) }
     var seekSliderMs by remember(activeFile.id) { mutableFloatStateOf(0f) }
@@ -331,8 +344,8 @@ private fun AudioMediaPlayerContent(
                                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 12.dp)
                             ) {
                                 val artSize = if (isCompactHeight) 118.dp else 164.dp
-                                val art = audioState.albumArt
-                                if (art != null) {
+                                val art = if (isCurrentAudio) audioState.albumArt else null
+                                if (art != null && !art.isRecycled) {
                                     Image(
                                         bitmap = art.asImageBitmap(),
                                         contentDescription = "Album artwork",
@@ -357,7 +370,7 @@ private fun AudioMediaPlayerContent(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = if (audioState.isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
+                                            imageVector = if (isCurrentAudio && audioState.isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
                                             contentDescription = null,
                                             tint = Color.White,
                                             modifier = Modifier.size(artSize * 0.44f)
@@ -366,7 +379,7 @@ private fun AudioMediaPlayerContent(
                                 }
 
                                 Text(
-                                    text = audioState.title.ifBlank { activeFile.name.substringBeforeLast('.') },
+                                    text = (if (isCurrentAudio) audioState.title else "").ifBlank { activeFile.name.substringBeforeLast('.') },
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center,
@@ -375,8 +388,8 @@ private fun AudioMediaPlayerContent(
                                 )
 
                                 val artistLine = listOfNotNull(
-                                    audioState.artist.takeIf { it.isNotBlank() },
-                                    audioState.album.takeIf { it.isNotBlank() }
+                                    if (isCurrentAudio) audioState.artist.takeIf { it.isNotBlank() } else null,
+                                    if (isCurrentAudio) audioState.album.takeIf { it.isNotBlank() } else null
                                 ).joinToString(" · ").ifBlank {
                                     "${activeFile.extension.uppercase(Locale.ROOT)} Audio · ${FileUtils.formatFileSize(activeFile.sizeBytes)}"
                                 }
@@ -390,13 +403,13 @@ private fun AudioMediaPlayerContent(
                                 )
 
                                 Text(
-                                    text = "Queue: ${audioState.activeQueueTitle}",
+                                    text = "Queue: ${if (isCurrentAudio) audioState.activeQueueTitle else activeFile.parentFolder.ifBlank { "All Tracks" }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     textAlign = TextAlign.Center
                                 )
 
-                                if (!audioState.isPrepared && audioState.errorMessage == null) {
+                                if ((!isCurrentAudio || !audioState.isPrepared) && (!isCurrentAudio || audioState.errorMessage == null)) {
                                     CircularProgressIndicator(modifier = Modifier.size(24.dp))
                                 }
                             }
@@ -435,20 +448,22 @@ private fun AudioMediaPlayerContent(
                         }
                     }
 
-                    audioState.errorMessage?.let { err ->
-                        PlaybackErrorCard(
-                            errorMessage = err,
-                            onConvert = onConvert,
-                            onOpenExternal = onOpenExternal
-                        )
+                    if (isCurrentAudio) {
+                        audioState.errorMessage?.let { err ->
+                            PlaybackErrorCard(
+                                errorMessage = err,
+                                onConvert = onConvert,
+                                onOpenExternal = onOpenExternal
+                            )
+                        }
                     }
 
                     // Transport Card
                     TransportControlsCard(
-                        durationMs = audioState.durationMs,
-                        positionMs = audioState.positionMs,
-                        isPrepared = audioState.isPrepared,
-                        isPlaying = audioState.isPlaying,
+                        durationMs = if (isCurrentAudio) audioState.durationMs else 0,
+                        positionMs = if (isCurrentAudio) audioState.positionMs else 0,
+                        isPrepared = isCurrentAudio && audioState.isPrepared,
+                        isPlaying = isCurrentAudio && audioState.isPlaying,
                         isLooping = audioState.isLooping,
                         playMode = audioState.playMode,
                         isMuted = audioState.isMuted,
@@ -587,7 +602,7 @@ private fun VideoMediaPlayerContent(
     var seekSliderMs by remember(file.id) { mutableFloatStateOf(0f) }
 
     var videoCover by remember(file.id) { mutableStateOf(peekFullVideoCoverFromMemory(file)) }
-    var surfaceHolderRef by remember(file.id) { mutableStateOf<SurfaceHolder?>(null) }
+    var surfaceTextureRef by remember(file.id) { mutableStateOf<SurfaceTexture?>(null) }
 
     LaunchedEffect(file.id) {
         val cover = videoCover ?: peekFullVideoCoverFromMemory(file)
@@ -619,10 +634,10 @@ private fun VideoMediaPlayerContent(
         }
     }
 
-    LaunchedEffect(file.id, surfaceHolderRef) {
-        val holder = surfaceHolderRef
-        if (holder != null) {
-            AudioPlaybackController.attachVideoSurface(file.id, holder)
+    LaunchedEffect(file.id, surfaceTextureRef) {
+        val st = surfaceTextureRef
+        if (st != null) {
+            AudioPlaybackController.attachVideoSurfaceTexture(file.id, st)
         }
     }
 
@@ -802,34 +817,53 @@ private fun VideoMediaPlayerContent(
                         key(file.id) {
                             AndroidView(
                                 factory = { ctx ->
-                                    SurfaceView(ctx).apply {
+                                    var frameNotified = false
+                                    TextureView(ctx).apply {
                                         keepScreenOn = true
-                                        holder.addCallback(object : SurfaceHolder.Callback {
-                                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                                surfaceHolderRef = holder
-                                                AudioPlaybackController.attachVideoSurface(latestFileId, holder)
-                                            }
-
-                                            override fun surfaceChanged(
-                                                holder: SurfaceHolder,
-                                                format: Int,
+                                        isOpaque = false
+                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                            override fun onSurfaceTextureAvailable(
+                                                surface: SurfaceTexture,
                                                 width: Int,
                                                 height: Int
                                             ) {
-                                                surfaceHolderRef = holder
-                                                AudioPlaybackController.attachVideoSurface(latestFileId, holder)
+                                                frameNotified = false
+                                                surfaceTextureRef = surface
+                                                AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, surface)
                                             }
 
-                                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                                if (surfaceHolderRef === holder) surfaceHolderRef = null
-                                                AudioPlaybackController.detachVideoSurface(holder)
+                                            override fun onSurfaceTextureSizeChanged(
+                                                surface: SurfaceTexture,
+                                                width: Int,
+                                                height: Int
+                                            ) {
+                                                surfaceTextureRef = surface
+                                                AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, surface)
                                             }
-                                        })
+
+                                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                                if (surfaceTextureRef === surface) surfaceTextureRef = null
+                                                AudioPlaybackController.detachVideoSurfaceTexture(surface)
+                                                return true
+                                            }
+
+                                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                                if (!frameNotified) {
+                                                    frameNotified = true
+                                                    AudioPlaybackController.markVideoFrameRendered(latestFileId)
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                                 update = { view ->
                                     if (view.keepScreenOn != isPlaying) {
                                         view.keepScreenOn = isPlaying
+                                    }
+                                    val availableTex = view.surfaceTexture
+                                    if (view.isAvailable && availableTex != null && surfaceTextureRef !== availableTex) {
+                                        surfaceTextureRef = availableTex
+                                        AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, availableTex)
                                     }
                                 },
                                 modifier = Modifier
@@ -849,12 +883,12 @@ private fun VideoMediaPlayerContent(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
-                        if (showBufferingSpinner && !isPrepared) {
+                        if ((showBufferingSpinner && !isPrepared) || effectiveCover == null) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0x88120D1F)),
+                                    .background(Color(0x99120D1F)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(

@@ -17,16 +17,23 @@ import kotlin.math.pow
 
 object FileUtils {
 
+    private val SIZE_UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
+    private val DATE_FORMAT_LOCAL: ThreadLocal<SimpleDateFormat> = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault())
+    }
+
     fun formatFileSize(bytes: Long): String {
         if (bytes <= 0L) return "0 B"
-        val units = arrayOf("B", "KB", "MB", "GB", "TB")
-        val digitGroups = (log10(bytes.toDouble()) / log10(1024.0)).toInt().coerceIn(0, units.lastIndex)
-        val value = bytes / 1024.0.pow(digitGroups.toDouble())
-        return if (digitGroups == 0) {
-            "$bytes B"
-        } else {
-            String.format(Locale.US, "%.1f %s", value, units[digitGroups])
+        if (bytes < 1024L) return "$bytes B"
+        var value = bytes.toDouble()
+        var unitIdx = 0
+        while (value >= 1024.0 && unitIdx < SIZE_UNITS.lastIndex) {
+            value /= 1024.0
+            unitIdx++
         }
+        val tenths = (value * 10.0 + 0.5).toLong()
+        return "${tenths / 10L}.${tenths % 10L} ${SIZE_UNITS[unitIdx]}"
     }
 
     fun formatCompactStorage(bytes: Long): String {
@@ -46,7 +53,7 @@ object FileUtils {
 
     fun formatDate(timestamp: Long): String {
         if (timestamp <= 0L) return "Unknown"
-        val sdf = SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault())
+        val sdf = DATE_FORMAT_LOCAL.get() ?: SimpleDateFormat("MMM dd, yyyy · HH:mm", Locale.getDefault())
         return sdf.format(Date(timestamp))
     }
 
@@ -197,6 +204,25 @@ object FileUtils {
             }
         }
         return null
+    }
+
+    /**
+     * Zero-I/O URI resolver safe to call inside Compose lists/grids during scrolling.
+     * Avoids synchronous File.exists()/isFile/canRead() syscalls on the UI thread.
+     */
+    fun fastDisplayUri(file: ManagedFile): Uri {
+        val rawUri = file.uriString
+        if (rawUri.startsWith("content://") || rawUri.startsWith("file://")) {
+            return Uri.parse(rawUri)
+        }
+        val mediaUri = file.mediaContentUri
+        if (mediaUri.startsWith("content://")) {
+            return Uri.parse(mediaUri)
+        }
+        if (file.id.startsWith("/")) {
+            return Uri.fromFile(File(file.id))
+        }
+        return Uri.parse(rawUri.ifBlank { file.id })
     }
 
     fun bestReadableUri(file: ManagedFile): Uri {

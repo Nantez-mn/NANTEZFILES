@@ -160,6 +160,7 @@ fun FileBrowserScreen(
     onManualRescan: () -> Unit,
     onCreateFolder: (String, String, () -> Unit) -> Unit,
     onPreviewFile: (ManagedFile) -> Unit,
+    onPreviewFileWithList: (ManagedFile, List<ManagedFile>) -> Unit = { f, _ -> onPreviewFile(f) },
     onConvertFile: (ManagedFile) -> Unit,
     onBatchImagesToPdf: (List<ManagedFile>) -> Unit,
     onBatchZip: (List<ManagedFile>) -> Unit,
@@ -261,26 +262,50 @@ fun FileBrowserScreen(
         stepBackOrExit()
     }
 
-    val baseFiles = remember(scope, uiState.files, uiState.starredFiles, currentRelDir, currentSortOption, uiState.randomSeed) {
-        val raw = when (scope) {
-            BrowserScope.RecentAll -> uiState.files
+    val baseFiles = remember(
+        scope,
+        uiState.files,
+        uiState.recentAllFiles,
+        uiState.categoryFiles,
+        uiState.starredFiles,
+        uiState.scopeSorts,
+        currentRelDir,
+        currentSortOption,
+        uiState.randomSeed
+    ) {
+        when (scope) {
+            BrowserScope.RecentAll -> {
+                val preSorted = uiState.recentAllFiles
+                if (preSorted.isNotEmpty() || uiState.files.isEmpty()) preSorted else uiState.files
+            }
             is BrowserScope.Category -> {
-                if (scope.category == FileCategory.DOWNLOADS) {
-                    uiState.files.filter { it.isInDownloads || it.category == FileCategory.DOWNLOADS }
+                val preSorted = uiState.categoryFiles[scope.category]
+                val snapshotSort = uiState.sortForScope(scope.category.name)
+                if (preSorted != null && snapshotSort == currentSortOption) {
+                    preSorted
                 } else {
-                    uiState.files.filter { it.category == scope.category }
+                    val raw = if (scope.category == FileCategory.DOWNLOADS) {
+                        uiState.files.filter { it.isInDownloads || it.category == FileCategory.DOWNLOADS }
+                    } else {
+                        uiState.files.filter { it.category == scope.category }
+                    }
+                    FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
                 }
             }
-            BrowserScope.Starred -> uiState.starredFiles
+            BrowserScope.Starred -> {
+                val snapshotSort = uiState.sortForScope("STARRED")
+                if (snapshotSort == currentSortOption) uiState.starredFiles
+                else FilesViewModel.sortFiles(uiState.starredFiles, currentSortOption, uiState.randomSeed)
+            }
             BrowserScope.InternalStorage -> {
-                uiState.files.filter { file ->
+                val raw = uiState.files.filter { file ->
                     if (file.origin == FileOrigin.SAFE_FOLDER) return@filter false
                     val parent = file.relativePath.substringBeforeLast('/', "")
                     parent == currentRelDir
                 }
+                FilesViewModel.sortFiles(raw, currentSortOption, uiState.randomSeed)
             }
         }
-        FilesViewModel.sortFiles(raw.distinctBy { it.id }, currentSortOption, uiState.randomSeed)
     }
 
     val docTypeCounts = remember(baseFiles, isDocumentCategoryScreen) {
@@ -935,7 +960,7 @@ fun FileBrowserScreen(
                             }
                         }
                     } else {
-                        items(uiState.playlists, key = { "pl_${it.id}" }) { playlist ->
+                        items(uiState.playlists, key = { "pl_${it.id}" }, contentType = { "playlist_row" }) { playlist ->
                             val resolvedTracks = remember(playlist.trackIds, audioMap) {
                                 playlist.trackIds.mapNotNull { audioMap[it] }
                             }
@@ -1064,7 +1089,7 @@ fun FileBrowserScreen(
                             }
                         }
                     } else {
-                        items(playlistTracks, key = { "pltrack_${openedPlaylist.id}_${it.id}" }) { track ->
+                        items(playlistTracks, key = { "pltrack_${openedPlaylist.id}_${it.id}" }, contentType = { "playlist_track" }) { track ->
                             val isActiveTrack = track.id == activeAudioId
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1082,7 +1107,7 @@ fun FileBrowserScreen(
                                     onLongClick = { onToggleSelect(track.id) },
                                     onPreview = {
                                         onPlayAudioWithQueue(track, playlistTracks, openedPlaylist.name)
-                                        onPreviewFile(track)
+                                        onPreviewFileWithList(track, playlistTracks)
                                     },
                                     onConvert = { onConvertFile(track) },
                                     onToggleStar = { onToggleStar(track) },
@@ -1133,7 +1158,7 @@ fun FileBrowserScreen(
             } else if (isGridView) {
                 items(
                     items = chunkedGridRows,
-                    key = { row -> row.joinToString("\u0000") { it.id } },
+                    key = { row -> if (row.size == 1) row[0].id else row.joinToString("\u0000") { it.id } },
                     contentType = { "grid_row" }
                 ) { rowFiles ->
                     Row(
@@ -1155,16 +1180,16 @@ fun FileBrowserScreen(
                                     if (inSelectionMode) {
                                         onToggleSelect(file.id)
                                     } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                        onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
+                                        onPlayAudioWithQueue(file, currentAudioQueue, if (selectedFolderCategory != "All") selectedFolderCategory else "All Tracks")
                                     } else {
-                                        onPreviewFile(file)
+                                        onPreviewFileWithList(file, displayedFiles)
                                     }
                                 },
                                 onPreview = {
                                     if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                        onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
+                                        onPlayAudioWithQueue(file, currentAudioQueue, if (selectedFolderCategory != "All") selectedFolderCategory else "All Tracks")
                                     }
-                                    onPreviewFile(file)
+                                    onPreviewFileWithList(file, displayedFiles)
                                 },
                                 onLongClick = { onToggleSelect(file.id) },
                                 onConvert = { onConvertFile(file) },
@@ -1207,17 +1232,17 @@ fun FileBrowserScreen(
                             if (inSelectionMode) {
                                 onToggleSelect(file.id)
                             } else if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
+                                onPlayAudioWithQueue(file, currentAudioQueue, if (selectedFolderCategory != "All") selectedFolderCategory else "All Tracks")
                             } else {
-                                onPreviewFile(file)
+                                onPreviewFileWithList(file, displayedFiles)
                             }
                         },
                         onLongClick = { onToggleSelect(file.id) },
                         onPreview = {
                             if (isAudioCategoryScreen || MediaFormats.isAudio(file)) {
-                                onPlayAudioWithQueue(file, currentAudioQueue, "All Tracks")
+                                onPlayAudioWithQueue(file, currentAudioQueue, if (selectedFolderCategory != "All") selectedFolderCategory else "All Tracks")
                             }
-                            onPreviewFile(file)
+                            onPreviewFileWithList(file, displayedFiles)
                         },
                         onConvert = { onConvertFile(file) },
                         onToggleStar = { onToggleStar(file) },
@@ -1707,6 +1732,10 @@ private fun BrowserGridFileCard(
                 }
             }
 
+            val sizeLabel = remember(file.sizeBytes) { FileUtils.formatFileSize(file.sizeBytes) }
+            val metaLabel = remember(sizeLabel, file.parentFolder, compactFourCol) {
+                if (compactFourCol) "" else "$sizeLabel · ${file.parentFolder}"
+            }
             if (hideFilenameShowSizeOnly) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1716,7 +1745,7 @@ private fun BrowserGridFileCard(
                         .padding(5.dp)
                 ) {
                     Text(
-                        text = FileUtils.formatFileSize(file.sizeBytes),
+                        text = sizeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         fontWeight = FontWeight.Medium,
@@ -1740,7 +1769,7 @@ private fun BrowserGridFileCard(
                     )
                     if (!compactFourCol) {
                         Text(
-                            text = "${FileUtils.formatFileSize(file.sizeBytes)} · ${file.parentFolder}",
+                            text = metaLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFE0D6F5),
                             maxLines = 1,
@@ -1758,12 +1787,11 @@ private fun FastScrollEdgeBar(
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
-    val totalItems by remember {
+    val totalItems by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount }
     }
-    if (totalItems <= 6) return
 
-    val scrollFraction by remember {
+    val scrollFraction by remember(listState) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val count = layoutInfo.totalItemsCount
@@ -1774,16 +1802,25 @@ private fun FastScrollEdgeBar(
             val itemFraction = if (first != null && first.size > 0) {
                 (-first.offset.toFloat() / first.size.toFloat()).coerceIn(0f, 1f)
             } else 0f
-            ((listState.firstVisibleItemIndex.toFloat() + itemFraction) / maxFirst.toFloat()).coerceIn(0f, 1f)
+            val raw = (listState.firstVisibleItemIndex.toFloat() + itemFraction) / maxFirst.toFloat()
+            if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
         }
     }
 
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    var isVisible by remember { mutableStateOf(false) }
-    var activityTick by remember { mutableIntStateOf(0) }
+    var isDragging by remember(listState) { mutableStateOf(false) }
+    var dragFraction by remember(listState) { mutableFloatStateOf(0f) }
+    var isVisible by remember(listState) { mutableStateOf(false) }
+    var activityTick by remember(listState) { mutableIntStateOf(0) }
 
     val pendingScrollIndex = remember(listState) { MutableStateFlow<Int?>(null) }
+
+    LaunchedEffect(totalItems) {
+        if (totalItems <= 6) {
+            isDragging = false
+            isVisible = false
+            pendingScrollIndex.value = null
+        }
+    }
 
     LaunchedEffect(listState) {
         pendingScrollIndex.collectLatest { idx ->
@@ -1797,14 +1834,18 @@ private fun FastScrollEdgeBar(
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress, isDragging, activityTick) {
-        if (listState.isScrollInProgress || isDragging) {
+    LaunchedEffect(listState.isScrollInProgress, isDragging, activityTick, totalItems) {
+        if (totalItems <= 6) {
+            isVisible = false
+        } else if (listState.isScrollInProgress || isDragging) {
             isVisible = true
         } else if (isVisible) {
             delay(2000L)
             isVisible = false
         }
     }
+
+    if (totalItems <= 6) return
 
     AnimatedVisibility(
         visible = isVisible,
@@ -1821,8 +1862,9 @@ private fun FastScrollEdgeBar(
             val density = LocalDensity.current
             val thumbHeightDp = 58.dp
             val maxTravelPx = with(density) { (maxHeight - thumbHeightDp).toPx().coerceAtLeast(1f) }
-            val activeFraction = if (isDragging) dragFraction else scrollFraction
-            val offsetYPx = (activeFraction * maxTravelPx).roundToInt()
+            val rawActive = if (isDragging) dragFraction else scrollFraction
+            val activeFraction = if (rawActive.isFinite()) rawActive.coerceIn(0f, 1f) else 0f
+            val offsetYPx = (activeFraction * maxTravelPx).roundToInt().coerceIn(0, maxTravelPx.roundToInt())
             var lastJumpIndex by remember { mutableIntStateOf(-1) }
 
             fun jumpToFraction(yPx: Float) {
