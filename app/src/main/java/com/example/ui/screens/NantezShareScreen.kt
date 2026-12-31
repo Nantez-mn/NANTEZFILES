@@ -41,12 +41,14 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Send
@@ -91,8 +93,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -109,6 +113,7 @@ import com.example.model.FileOrigin
 import com.example.model.ManagedFile
 import com.example.share.LanPeer
 import com.example.share.LanShareEngine
+import com.example.share.QrCodeGenerator
 import com.example.share.ShareTransferRecord
 import com.example.share.TransferPhase
 import com.example.ui.FilesUiState
@@ -217,12 +222,15 @@ fun NantezShareScreen(
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Send, 1 = Receive
     var manualIp by remember { mutableStateOf("") }
+    var senderAddressInput by remember { mutableStateOf("") }
     var fileFilterQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<FileCategory?>(null) }
     var shareSort by remember { mutableStateOf(ShareSortOption.DATE_DESC) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showQrFullscreen by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
     var quickPreviewFile by remember { mutableStateOf<ManagedFile?>(null) }
+    val filesById = remember(uiState.files) { uiState.files.associateBy { it.id } }
 
     LaunchedEffect(preselectedFileIds) {
         if (preselectedFileIds.isNotEmpty()) {
@@ -231,6 +239,18 @@ fun NantezShareScreen(
             activeTab = 0
             onConsumePreselected()
         }
+    }
+
+    // Keep the sender's QR code / HTTP download server synchronized with selected files
+    val selectedSnapshot = selectedIds.toList()
+    LaunchedEffect(selectedSnapshot, filesById) {
+        val chosen = selectedSnapshot.mapNotNull { filesById[it] }
+        engine.publishOutgoingFiles(chosen)
+    }
+
+    val qrBitmap = remember(shareState.senderShareUrl) {
+        val url = shareState.senderShareUrl
+        if (url.isNotBlank()) QrCodeGenerator.renderBitmap(url, pixelSize = 520) else null
     }
 
     val groupedFiles = remember(uiState.files, fileFilterQuery, selectedCategory, shareSort) {
@@ -388,7 +408,7 @@ fun NantezShareScreen(
                                 )
                                 Text(
                                     text = buildString {
-                                        append(String.format(Locale.US, "%.1f MB/s", shareState.speedMBps))
+                                        append(String.format(Locale.US, "%.1f MB/s (%.0f Mbps)", shareState.speedMBps, shareState.speedMbps))
                                         if (shareState.etaSeconds > 0L) append(" · ETA ${shareState.etaSeconds}s")
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -406,6 +426,12 @@ fun NantezShareScreen(
                     deviceName = shareState.deviceName,
                     localIp = shareState.localIp,
                     listenPort = shareState.listenPort,
+                    senderAddressInput = senderAddressInput,
+                    onSenderAddressChange = { senderAddressInput = it },
+                    onPullFromSender = {
+                        engine.pullFilesFromSender(senderAddressInput)
+                    },
+                    isTransferring = isTransferring,
                     isHotspotActive = shareState.isHotspotActive,
                     hotspotSsid = shareState.hotspotSsid,
                     hotspotPassword = shareState.hotspotPassword,
@@ -436,11 +462,40 @@ fun NantezShareScreen(
                     onOpenFullPath = onPreviewReceivedPath
                 )
             } else {
+                val clipboard = LocalClipboardManager.current
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (selectedIds.isNotEmpty()) {
+                        item(key = "sender_qr_card") {
+                            SenderQrShareCard(
+                                shareUrl = shareState.senderShareUrl,
+                                localIp = shareState.localIp,
+                                fileCount = selectedIds.size,
+                                qrBitmap = qrBitmap,
+                                isHotspotActive = shareState.isHotspotActive,
+                                hotspotSsid = shareState.hotspotSsid,
+                                hotspotPassword = shareState.hotspotPassword,
+                                hotspotError = shareState.hotspotError,
+                                onToggleHotspot = ::toggleHotspot,
+                                onCopyAddress = {
+                                    if (shareState.senderShareUrl.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(shareState.senderShareUrl))
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Share address copied!",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                onExpandQr = {
+                                    if (qrBitmap != null) showQrFullscreen = true
+                                }
+                            )
+                        }
+                    }
                     item {
                         Text(
                             text = "Nearby Phones (${shareState.peers.size})",
@@ -737,6 +792,186 @@ fun NantezShareScreen(
             }
         )
     }
+
+    if (showQrFullscreen && qrBitmap != null && shareState.senderShareUrl.isNotBlank()) {
+        Dialog(onDismissRequest = { showQrFullscreen = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Scan to Download All (${selectedIds.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        modifier = Modifier.size(260.dp)
+                    ) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "Sender QR Code",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        )
+                    }
+                    Text(
+                        text = shareState.senderShareUrl,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Scan with camera or type this address in the other phone's Receive tab (or any browser).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = { showQrFullscreen = false }) {
+                        Text("Close")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SenderQrShareCard(
+    shareUrl: String,
+    localIp: String,
+    fileCount: Int,
+    qrBitmap: Bitmap?,
+    isHotspotActive: Boolean,
+    hotspotSsid: String,
+    hotspotPassword: String,
+    hotspotError: String?,
+    onToggleHotspot: () -> Unit,
+    onCopyAddress: () -> Unit,
+    onExpandQr: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("share_sender_qr_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White,
+                    modifier = Modifier
+                        .size(104.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = qrBitmap != null, onClick = onExpandQr)
+                        .testTag("share_sender_qr_image")
+                ) {
+                    if (qrBitmap != null) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "Sender QR Code for $shareUrl",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.QrCode2,
+                                contentDescription = "QR waiting for Wi-Fi",
+                                tint = Color(0xFF4F2EB8),
+                                modifier = Modifier.size(44.dp)
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Scan QR or Enter Address",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$fileCount file(s) ready for high-speed download",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (shareUrl.isNotBlank()) shareUrl else if (localIp.isBlank()) "Start Hotspot or connect Wi-Fi" else "Preparing link…",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (shareUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onCopyAddress,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("share_copy_url_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Button(
+                            onClick = onToggleHotspot,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("share_sender_hotspot_button")
+                        ) {
+                            Icon(Icons.Rounded.WifiTethering, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isHotspotActive) "Stop" else "Hotspot", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+            if (isHotspotActive && hotspotSsid.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (hotspotPassword.isNotBlank()) {
+                            "Hotspot: $hotspotSsid  ·  Pass: $hotspotPassword"
+                        } else {
+                            "Hotspot: $hotspotSsid"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            hotspotError?.let { err ->
+                Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
 }
 
 @Composable
@@ -1032,6 +1267,10 @@ private fun ReceiveTabContent(
     deviceName: String,
     localIp: String,
     listenPort: Int,
+    senderAddressInput: String,
+    onSenderAddressChange: (String) -> Unit,
+    onPullFromSender: () -> Unit,
+    isTransferring: Boolean,
     isHotspotActive: Boolean,
     hotspotSsid: String,
     hotspotPassword: String,
@@ -1046,6 +1285,54 @@ private fun ReceiveTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Download from Sender Address",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Enter the address shown under the sender's QR code (or scan the QR in your camera app).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = senderAddressInput,
+                            onValueChange = onSenderAddressChange,
+                            singleLine = true,
+                            label = { Text("e.g. 192.168.43.1:47823") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_sender_address_input")
+                        )
+                        Button(
+                            enabled = !isTransferring && senderAddressInput.isNotBlank(),
+                            onClick = onPullFromSender,
+                            modifier = Modifier.testTag("share_download_from_sender_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Get All")
+                        }
+                    }
+                }
+            }
+        }
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
