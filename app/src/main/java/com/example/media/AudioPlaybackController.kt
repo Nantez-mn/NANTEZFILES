@@ -1368,7 +1368,7 @@ object AudioPlaybackController {
         val player = mediaPlayer ?: return
         val lock = activePlayerLock
         if (st.isVideo && st.currentFile?.id == fileId) {
-            if (attachedSurfacePlayer === player && attachedTextureSurface === activeSurface) return
+            if (attachedSurfacePlayer === player && attachedTextureSurface === activeSurface && activeSurface.isValid) return
             val oldSurface = attachedTextureSurface
             val attached = synchronized(lock) {
                 if (mediaPlayer !== player || !activeSurface.isValid) false
@@ -1575,26 +1575,12 @@ object AudioPlaybackController {
         mediaPlayer = mp
         activePlayerLock = mpLock
 
-        if (isVideo) {
-            mp.setOnInfoListener { player, what, _ ->
-                if (playbackGeneration.get() == gen && mediaPlayer === player &&
-                    what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START
-                ) {
-                    _state.update { it.copy(isFirstVideoFrameRendered = true) }
-                }
-                false
-            }
-            mp.setOnVideoSizeChangedListener { player, width, height ->
-                if (playbackGeneration.get() == gen && mediaPlayer === player && width > 0 && height > 0) {
-                    _state.update { it.copy(videoWidth = width, videoHeight = height) }
-                }
-            }
-        }
-
         fun attachCurrentVideoOutput(player: MediaPlayer) {
             if (!isVideo) return
             val texSurface = currentTextureSurface
-            if (texSurface != null && currentSurfaceFileId == file.id && texSurface.isValid) {
+            if (texSurface != null && texSurface.isValid &&
+                (currentSurfaceFileId == file.id || currentSurfaceFileId.isNullOrBlank())
+            ) {
                 if (attachedSurfacePlayer !== player || attachedTextureSurface !== texSurface) {
                     val ok = synchronized(mpLock) {
                         if (mediaPlayer !== player || !texSurface.isValid) false
@@ -1609,7 +1595,9 @@ object AudioPlaybackController {
                 return
             }
             val holder = currentSurfaceHolder
-            if (holder != null && currentSurfaceFileId == file.id && holder.surface?.isValid == true) {
+            if (holder != null && holder.surface?.isValid == true &&
+                (currentSurfaceFileId == file.id || currentSurfaceFileId.isNullOrBlank())
+            ) {
                 if (attachedSurfacePlayer !== player || attachedSurfaceHolder !== holder) {
                     val ok = synchronized(mpLock) {
                         if (mediaPlayer !== player || holder.surface?.isValid != true) false
@@ -1619,6 +1607,25 @@ object AudioPlaybackController {
                         attachedSurfacePlayer = player
                         attachedSurfaceHolder = holder
                         attachedTextureSurface = null
+                    }
+                }
+            }
+        }
+
+        if (isVideo) {
+            mp.setOnInfoListener { player, what, _ ->
+                if (playbackGeneration.get() == gen && mediaPlayer === player &&
+                    what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START
+                ) {
+                    _state.update { it.copy(isFirstVideoFrameRendered = true) }
+                }
+                false
+            }
+            mp.setOnVideoSizeChangedListener { player, width, height ->
+                if (playbackGeneration.get() == gen && mediaPlayer === player && width > 0 && height > 0) {
+                    _state.update { it.copy(videoWidth = width, videoHeight = height) }
+                    if (attachedSurfacePlayer !== player || attachedTextureSurface?.isValid != true) {
+                        attachCurrentVideoOutput(player)
                     }
                 }
             }
@@ -2843,6 +2850,9 @@ object AudioPlaybackController {
     private fun syncForegroundService(ctx: Context) {
         val st = _state.value
         if (st.currentFile == null) return
+        // If AudioPlaybackService is already alive, it observes AudioPlaybackController.state directly
+        // so we avoid calling startForegroundService() from the background on Android 12+.
+        if (AudioPlaybackService.isServiceRunning) return
         val intent = Intent(ctx, AudioPlaybackService::class.java).apply {
             action = AudioPlaybackService.ACTION_SYNC
         }

@@ -24,23 +24,45 @@ import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class AudioPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
     private var lastMetadataKey: String? = null
     private var fallbackArtwork: Bitmap? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         AudioPlaybackController.init(applicationContext)
         ensureNotificationChannel()
         initMediaSession()
+        observePlaybackState()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val st = AudioPlaybackController.state.value
+        if (!st.isPlaying) {
+            dismissServiceAndPlayback()
+        } else {
+            runCatching { applyPlaybackState(st) }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        serviceScope.cancel()
         runCatching {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -48,6 +70,32 @@ class AudioPlaybackService : Service() {
         mediaSession = null
         fallbackArtwork = null
         super.onDestroy()
+    }
+
+    private fun observePlaybackState() {
+        serviceScope.launch {
+            AudioPlaybackController.state
+                .map { st ->
+                    Triple(
+                        Triple(st.currentFile?.id, st.isPlaying, st.isPrepared),
+                        Triple(st.title, st.artist, st.currentFile?.isStarred == true),
+                        Triple(st.durationMs, st.errorMessage, st.albumArt != null)
+                    )
+                }
+                .distinctUntilChanged()
+                .collect {
+                    val st = AudioPlaybackController.state.value
+                    if (st.currentFile == null) {
+                        mediaSession?.isActive = false
+                        runCatching { ServiceCompat.stopForeground(this@AudioPlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        runCatching { nm?.cancel(NOTIFICATION_ID) }
+                        stopSelf()
+                    } else {
+                        applyPlaybackState(st)
+                    }
+                }
+        }
     }
 
     private fun initMediaSession() {
@@ -137,9 +185,17 @@ class AudioPlaybackService : Service() {
             return START_NOT_STICKY
         }
 
+        applyPlaybackState(state)
+        return START_STICKY
+    }
+
+    private fun applyPlaybackState(state: AudioPlaybackState) {
         updateMediaSession(state)
         val notification = buildNotification(state)
-        val keepForeground = state.isPlaying || (!state.isPrepared && state.errorMessage == null)
+        // Stay foreground during active playback OR track transitions/buffering so Android 12+ / Samsung One UI
+        // doesn't kill the audio player mid-queue in the background.
+        val keepForeground = state.isPlaying || (!state.isPrepared && state.errorMessage == null) ||
+            (!state.isVideo && state.errorMessage == null)
         if (keepForeground) {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -159,8 +215,6 @@ class AudioPlaybackService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             runCatching { nm?.notify(NOTIFICATION_ID, notification) }
         }
-
-        return START_STICKY
     }
 
     private fun updateMediaSession(state: AudioPlaybackState) {
@@ -175,9 +229,10 @@ class AudioPlaybackService : Service() {
         }
         val album = state.album.ifBlank { state.activeQueueTitle }
         val durMs = state.durationMs.toLong().coerceAtLeast(0L)
-        val artBmp = state.albumArt ?: getOrCreateFallbackArtwork()
+        val safeArt = state.albumArt?.takeIf { !it.isRecycled }
+        val artBmp = safeArt ?: getOrCreateFallbackArtwork()
 
-        val metaKey = "${file.id}|$title|$subtitle|$album|$durMs|${state.albumArt != null}"
+        val metaKey = "${file.id}|$title|$subtitle|$album|$durMs|${safeArt?.hashCode() ?: 0}"
         if (metaKey != lastMetadataKey) {
             lastMetadataKey = metaKey
             val metadata = MediaMetadata.Builder()
@@ -271,7 +326,7 @@ class AudioPlaybackService : Service() {
             val modeLabel = if (state.isVideo) "Video playing in background" else "Audio playing in background"
             file?.parentFolder?.ifBlank { modeLabel } ?: modeLabel
         }
-        val artwork = state.albumArt ?: getOrCreateFallbackArtwork()
+        val artwork = state.albumArt?.takeIf { !it.isRecycled } ?: getOrCreateFallbackArtwork()
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
@@ -336,12 +391,12 @@ class AudioPlaybackService : Service() {
         val intent = Intent(this, AudioPlaybackService::class.java).apply {
             this.action = action
         }
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && action != ACTION_STOP) {
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
     }
 
     private fun getOrCreateFallbackArtwork(): Bitmap {
@@ -394,5 +449,9 @@ class AudioPlaybackService : Service() {
         const val CUSTOM_ACTION_TOGGLE_STAR = "com.example.media.CUSTOM_TOGGLE_STAR"
         const val CUSTOM_ACTION_CLOSE = "com.example.media.CUSTOM_CLOSE"
         const val EXTRA_OPEN_AUDIO_PLAYER = "open_audio_player"
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
     }
 }

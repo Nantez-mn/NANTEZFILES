@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,13 +37,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -51,7 +53,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -171,12 +172,22 @@ fun ManagedFileRow(
                         modifier = Modifier.padding(12.dp)
                     )
                 } else {
-                    Row(
+                    Box(
                         modifier = Modifier.padding(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                        contentAlignment = Alignment.Center
                     ) {
                         FileTypeBadgeIcon(file = file, size = 44.dp)
+                        if (file.isStarred) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = "Favorited",
+                                tint = Color(0xFFFF4F8B),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(1.dp)
+                                    .size(13.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -440,12 +451,12 @@ fun FileOverflowMenu(
             )
         }
         DropdownMenuItem(
-            text = { Text(if (file.isStarred) "Remove from Starred" else "Add to Starred") },
+            text = { Text(if (file.isStarred) "Remove from Favorites" else "Add to Favorites") },
             leadingIcon = {
                 Icon(
-                    if (file.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                    if (file.isStarred) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
                     null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = if (file.isStarred) Color(0xFFFF4F8B) else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             onClick = { onDismiss(); onToggleStar() }

@@ -363,6 +363,19 @@ fun VioletFilesApp(
         }
     }
 
+    var lastPopBackUptimeMs by remember { mutableStateOf(0L) }
+    fun safePopBackStack() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPopBackUptimeMs < 220L) return
+        val entry = navController.currentBackStackEntry
+        val canPop = navController.previousBackStackEntry != null &&
+            (entry == null || entry.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+        if (canPop) {
+            lastPopBackUptimeMs = now
+            runCatching { navController.popBackStack() }
+        }
+    }
+
     fun navigateToConverter(file: ManagedFile?) {
         viewModel.selectFileForConverter(file)
         navController.navigate(ROUTE_CONVERTER)
@@ -754,7 +767,7 @@ fun VioletFilesApp(
                             listDirectories = viewModel::listInternalDirectoriesAsync,
                             onBack = {
                                 viewModel.clearSelection()
-                                navController.popBackStack()
+                                safePopBackStack()
                             },
                             onOpenSecretSafe = { navController.navigate(ROUTE_SAFE) },
                             onSortChange = { opt -> viewModel.setSortOption(opt, key) },
@@ -812,7 +825,7 @@ fun VioletFilesApp(
                     composable(ROUTE_SAFE) {
                         SafeFolderScreen(
                             uiState = uiState,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             onSetupPin = viewModel::setupSafePin,
                             onUnlockWithPin = viewModel::unlockSafeFolder,
                             onLockNow = viewModel::lockSafeFolder,
@@ -834,7 +847,7 @@ fun VioletFilesApp(
                     composable(ROUTE_TRASH) {
                         TrashScreen(
                             trashItems = uiState.trashItems,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             onRestoreItems = viewModel::restoreTrashItems,
                             onDeletePermanently = viewModel::deleteTrashPermanently,
                             onEmptyTrash = viewModel::emptyTrash
@@ -849,7 +862,7 @@ fun VioletFilesApp(
                             initialVideoForCut = mediaStudioInitialCutFile,
                             onBack = {
                                 mediaStudioInitialCutFile = null
-                                navController.popBackStack()
+                                safePopBackStack()
                             },
                             onOpenDocumentConverter = { navigateToConverter(null) },
                             onRunVideoToAudio = viewModel::runVideoToAudio,
@@ -883,7 +896,7 @@ fun VioletFilesApp(
                         ConverterHubScreen(
                             filesUiState = uiState,
                             conversionState = conversionState,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             onSelectSource = viewModel::selectFileForConverter,
                             onSelectBatch = viewModel::selectBatchForConverter,
                             onRunConversion = { src, fmt, mode, qual, relDir, onUnzip ->
@@ -909,7 +922,7 @@ fun VioletFilesApp(
                         AppInspectorScreen(
                             indexedFiles = uiState.files,
                             hasMiniAudioBar = audioState.currentFile != null,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             onOpenApkExternally = { path, name ->
                                 val f = java.io.File(path)
                                 val fake = ManagedFile(
@@ -954,7 +967,7 @@ fun VioletFilesApp(
                     composable(ROUTE_FILE_SHARE) {
                         NantezShareScreen(
                             uiState = uiState,
-                            onBack = { navController.popBackStack() },
+                            onBack = { safePopBackStack() },
                             preselectedFileIds = pendingWifiShareIds,
                             onConsumePreselected = { pendingWifiShareIds = emptyList() },
                             onFileReceived = { savedFile ->
@@ -1003,7 +1016,7 @@ fun VioletFilesApp(
                             LaunchedEffect(Unit) {
                                 previewSessionPlaylist = emptyList()
                                 previewPlaylistExplicit = false
-                                navController.popBackStack()
+                                safePopBackStack()
                             }
                         } else {
                             val target = latestById[targetRaw.id] ?: targetRaw
@@ -1091,7 +1104,7 @@ fun VioletFilesApp(
                                     previewSessionPlaylist = emptyList()
                                     previewPlaylistExplicit = false
                                     recentlyDeletedIds = emptySet()
-                                    navController.popBackStack()
+                                    safePopBackStack()
                                 },
                                 onConvert = ::navigateToConverter,
                                 onQuickConvert = { f, fmt -> viewModel.runSingleConversion(f, fmt) },
@@ -1125,7 +1138,7 @@ fun VioletFilesApp(
                                         previewSessionPlaylist = emptyList()
                                         previewPlaylistExplicit = false
                                         recentlyDeletedIds = emptySet()
-                                        navController.popBackStack()
+                                        safePopBackStack()
                                     }
                                     viewModel.deleteFiles(listOf(f))
                                 },

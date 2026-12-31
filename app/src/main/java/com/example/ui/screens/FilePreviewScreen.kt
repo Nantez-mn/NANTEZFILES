@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -37,6 +38,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -45,7 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -85,6 +88,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -93,6 +97,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -240,6 +249,32 @@ fun FilePreviewScreen(
     var photoInteractTick by remember { mutableIntStateOf(0) }
     var isTouchingPhotoBar by remember { mutableStateOf(false) }
     val photoBarScrollState = rememberScrollState()
+    var videoControlsVisible by remember { mutableStateOf(true) }
+
+    val view = LocalView.current
+    val isImmersiveVideo = isVideoFile && !videoControlsVisible
+    val isImmersivePhoto = isImageFile && !photoControlsVisible
+    val hideSystemChrome = isImmersiveVideo || isImmersivePhoto
+
+    DisposableEffect(view, hideSystemChrome) {
+        val window = (view.context as? Activity)?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            if (hideSystemChrome) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            val w = (view.context as? Activity)?.window
+            if (w != null) {
+                WindowCompat.getInsetsController(w, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     BackHandler(enabled = extractedTextDialog != null || showUnzipPicker || showFileInfo || showDeleteConfirm || menuExpanded) {
         when {
@@ -380,34 +415,47 @@ fun FilePreviewScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val useTrueBlackBackdrop = isVideoFile || isImmersivePhoto
+    val showTopBar = !(isVideoFile && !videoControlsVisible)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (useTrueBlackBackdrop) Color.Black else MaterialTheme.colorScheme.background)
+    ) {
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = if (useTrueBlackBackdrop) Color.Black else MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                if (showTopBar) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = if (isVideoFile) Color.Black else MaterialTheme.colorScheme.background,
+                            navigationIconContentColor = if (isVideoFile) Color.White else MaterialTheme.colorScheme.onBackground,
+                            actionIconContentColor = if (isVideoFile) Color.White else MaterialTheme.colorScheme.primary
+                        ),
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back")
+                            }
+                        },
+                        title = {},
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    menuExpanded = !menuExpanded
+                                    menuInteractTick++
+                                },
+                                modifier = Modifier.testTag("preview_more_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "More controls",
+                                    tint = if (isVideoFile) Color.White else MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
-                    },
-                    title = {},
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                menuExpanded = !menuExpanded
-                                menuInteractTick++
-                            },
-                            modifier = Modifier.testTag("preview_more_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "More controls",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                )
+                    )
+                }
             }
         ) { innerPadding ->
             when (val state = content) {
@@ -482,178 +530,189 @@ fun FilePreviewScreen(
                         }
                     }
 
+                    val photoList = remember(siblingPlaylist, file) {
+                        if (siblingPlaylist.isNotEmpty() && siblingPlaylist.any { it.id == file.id }) {
+                            siblingPlaylist
+                        } else {
+                            listOf(file)
+                        }
+                    }
+                    val initialPage = remember(photoList) {
+                        photoList.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
+                    }
+                    val pagerState = rememberPagerState(
+                        initialPage = initialPage,
+                        pageCount = { photoList.size.coerceAtLeast(1) }
+                    )
+                    LaunchedEffect(file.id, photoList) {
+                        val targetIdx = photoList.indexOfFirst { it.id == file.id }
+                        if (targetIdx in photoList.indices && targetIdx != pagerState.currentPage) {
+                            pagerState.scrollToPage(targetIdx)
+                        }
+                    }
+                    LaunchedEffect(pagerState, photoList) {
+                        snapshotFlow { pagerState.settledPage }.collect { page ->
+                            val settled = photoList.getOrNull(page)
+                            if (settled != null && settled.id != file.id) {
+                                onSelectSibling(settled)
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
-                            .clipToBounds()
-                            .pointerInput(file.id, siblingPlaylist) {
-                                val touchSlop = viewConfiguration.touchSlop
-                                var lastTapMs = 0L
-                                var singleTapJob: Job? = null
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                    val heightPx = size.height.toFloat().coerceAtLeast(1f)
-                                    val hThreshold = maxOf(widthPx * 0.14f, 52.dp.toPx()).coerceAtLeast(touchSlop * 2f)
-                                    var accumDx = 0f
-                                    var accumDy = 0f
-                                    var moved = false
-                                    var wasMultiTouch = false
-                                    var didTriggerSwipe = false
-                                    var didTriggerLongPress = false
-                                    val longPressJob = photoGestureScope.launch {
-                                        delay(1500L)
-                                        if (!moved && !wasMultiTouch && !didTriggerSwipe) {
-                                            didTriggerLongPress = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            isExtractingText = true
-                                            val recognized = recognizeTextFromImage(context, FileUtils.bestReadableUri(file))
-                                            isExtractingText = false
-                                            if (recognized.isNotBlank()) {
-                                                extractedTextDialog = recognized
-                                            } else {
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    "No readable text found in image",
-                                                    android.widget.Toast.LENGTH_SHORT
-                                                ).show()
+                            .background(if (isImmersivePhoto) Color.Black else MaterialTheme.colorScheme.background)
+                            .padding(if (isImmersivePhoto) PaddingValues(0.dp) else innerPadding)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = if (isLowRamPreview) 0 else 1,
+                            userScrollEnabled = zoomScale <= 1.05f,
+                            key = { idx -> photoList.getOrNull(idx)?.id ?: idx },
+                            modifier = Modifier.fillMaxSize()
+                        ) { pageIdx ->
+                            val pageFile = photoList.getOrNull(pageIdx) ?: file
+                            val isCurrentPage = pageFile.id == file.id
+                            val pagePhotoRequest = remember(pageFile.id, pageFile.lastModified, targetPhotoSize, isLowRamPreview) {
+                                ImageRequest.Builder(context)
+                                    .data(FileUtils.fastDisplayUri(pageFile))
+                                    .size(targetPhotoSize)
+                                    .precision(Precision.INEXACT)
+                                    .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+                                    .allowRgb565(isLowRamPreview)
+                                    .crossfade(false)
+                                    .build()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(pageFile.id, photoList, zoomScale > 1.05f) {
+                                        val touchSlop = viewConfiguration.touchSlop
+                                        var lastTapMs = 0L
+                                        var singleTapJob: Job? = null
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                            val heightPx = size.height.toFloat().coerceAtLeast(1f)
+                                            var accumDx = 0f
+                                            var accumDy = 0f
+                                            var moved = false
+                                            var wasMultiTouch = false
+                                            var didTriggerLongPress = false
+                                            val longPressJob = photoGestureScope.launch {
+                                                delay(1500L)
+                                                if (!moved && !wasMultiTouch) {
+                                                    didTriggerLongPress = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    isExtractingText = true
+                                                    val recognized = recognizeTextFromImage(context, FileUtils.bestReadableUri(pageFile))
+                                                    isExtractingText = false
+                                                    if (recognized.isNotBlank()) {
+                                                        extractedTextDialog = recognized
+                                                    } else {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "No readable text found in image",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
                                             }
-                                        }
-                                    }
-                                    try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val activePointers = event.changes.filter { it.pressed }
-                                        if (activePointers.size >= 2) {
-                                            wasMultiTouch = true
-                                            moved = true
-                                            longPressJob.cancel()
-                                            val zoomDelta = event.calculateZoom()
-                                            val panDelta = event.calculatePan()
-                                            val nextScale = (zoomScale * zoomDelta).coerceIn(1f, 5f)
-                                            if (nextScale <= 1.02f) {
-                                                zoomScale = 1f
-                                                panOffset = Offset.Zero
-                                            } else {
-                                                zoomScale = nextScale
-                                                panOffset = clampPan(panOffset + panDelta, nextScale, widthPx, heightPx)
-                                            }
-                                            event.changes.forEach { it.consume() }
-                                            continue
-                                        }
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                        if (event.changes.none { it.pressed }) {
-                                            longPressJob.cancel()
-                                            if (didTriggerLongPress) break
-                                            if (!moved && !wasMultiTouch && !didTriggerSwipe && !change.isConsumed) {
-                                                val xFrac = down.position.x / widthPx.coerceAtLeast(1f)
-                                                val edgeZone = if (zoomScale <= 1.05f) {
-                                                    com.example.ui.components.classifyVideoEdgeTap(xFrac)
-                                                } else 0
-                                                if (edgeZone == -1 && hasPrevPhoto) {
-                                                    singleTapJob?.cancel()
-                                                    singleTapJob = null
-                                                    lastTapMs = 0L
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
-                                                } else if (edgeZone == 1 && hasNextPhoto) {
-                                                    singleTapJob?.cancel()
-                                                    singleTapJob = null
-                                                    lastTapMs = 0L
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
-                                                } else {
-                                                    val nowMs = System.currentTimeMillis()
-                                                    if (nowMs - lastTapMs <= 280L) {
-                                                        singleTapJob?.cancel()
-                                                        singleTapJob = null
-                                                        lastTapMs = 0L
-                                                        if (zoomScale > 1.15f) {
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val activePointers = event.changes.filter { it.pressed }
+                                                    if (activePointers.size >= 2) {
+                                                        wasMultiTouch = true
+                                                        moved = true
+                                                        longPressJob.cancel()
+                                                        val zoomDelta = event.calculateZoom()
+                                                        val panDelta = event.calculatePan()
+                                                        val nextScale = (zoomScale * zoomDelta).coerceIn(1f, 5f)
+                                                        if (nextScale <= 1.02f) {
                                                             zoomScale = 1f
                                                             panOffset = Offset.Zero
                                                         } else {
-                                                            zoomScale = 2.5f
-                                                            panOffset = Offset.Zero
+                                                            zoomScale = nextScale
+                                                            panOffset = clampPan(panOffset + panDelta, nextScale, widthPx, heightPx)
                                                         }
-                                                    } else {
-                                                        lastTapMs = nowMs
-                                                        singleTapJob?.cancel()
-                                                        singleTapJob = photoGestureScope.launch {
-                                                            delay(280L)
-                                                            photoControlsVisible = !photoControlsVisible
-                                                            if (photoControlsVisible) photoInteractTick++
+                                                        event.changes.forEach { it.consume() }
+                                                        continue
+                                                    }
+                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                        ?: event.changes.firstOrNull()
+                                                        ?: break
+                                                    if (event.changes.none { it.pressed }) {
+                                                        longPressJob.cancel()
+                                                        if (didTriggerLongPress) break
+                                                        if (!moved && !wasMultiTouch && !change.isConsumed) {
+                                                            val nowMs = System.currentTimeMillis()
+                                                            if (nowMs - lastTapMs <= 280L) {
+                                                                singleTapJob?.cancel()
+                                                                singleTapJob = null
+                                                                lastTapMs = 0L
+                                                                if (zoomScale > 1.15f) {
+                                                                    zoomScale = 1f
+                                                                    panOffset = Offset.Zero
+                                                                } else {
+                                                                    zoomScale = 2.5f
+                                                                    panOffset = Offset.Zero
+                                                                }
+                                                            } else {
+                                                                lastTapMs = nowMs
+                                                                singleTapJob?.cancel()
+                                                                singleTapJob = photoGestureScope.launch {
+                                                                    delay(240L)
+                                                                    photoControlsVisible = !photoControlsVisible
+                                                                    if (photoControlsVisible) photoInteractTick++
+                                                                }
+                                                            }
                                                         }
+                                                        break
+                                                    }
+                                                    val delta = change.positionChange()
+                                                    accumDx += delta.x
+                                                    accumDy += delta.y
+                                                    if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
+                                                        moved = true
+                                                        longPressJob.cancel()
+                                                    }
+                                                    if (isCurrentPage && zoomScale > 1.05f && moved) {
+                                                        panOffset = clampPan(panOffset + delta, zoomScale, widthPx, heightPx)
+                                                        change.consume()
                                                     }
                                                 }
-                                            } else if (zoomScale <= 1.05f && !wasMultiTouch && !didTriggerSwipe && abs(accumDx) > abs(accumDy) * 1.2f) {
-                                                if (accumDx <= -hThreshold && hasNextPhoto) {
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
-                                                } else if (accumDx >= hThreshold && hasPrevPhoto) {
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
-                                                }
-                                            }
-                                            break
-                                        }
-                                        val delta = change.positionChange()
-                                        accumDx += delta.x
-                                        accumDy += delta.y
-                                        if (abs(accumDx) > touchSlop || abs(accumDy) > touchSlop) {
-                                            moved = true
-                                            longPressJob.cancel()
-                                        }
-                                        if (zoomScale > 1.05f) {
-                                            if (moved) {
-                                                panOffset = clampPan(panOffset + delta, zoomScale, widthPx, heightPx)
-                                                change.consume()
-                                            }
-                                        } else if (!wasMultiTouch && moved && abs(accumDx) > abs(accumDy) * 1.4f) {
-                                            change.consume()
-                                            if (!didTriggerSwipe) {
-                                                if (accumDx <= -hThreshold && hasNextPhoto) {
-                                                    didTriggerSwipe = true
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx + 1)?.let(onSelectSibling)
-                                                } else if (accumDx >= hThreshold && hasPrevPhoto) {
-                                                    didTriggerSwipe = true
-                                                    siblingPlaylist.getOrNull(currentPhotoIdx - 1)?.let(onSelectSibling)
-                                                }
+                                            } finally {
+                                                longPressJob.cancel()
                                             }
                                         }
-                                    }
-                                    } finally {
-                                        longPressJob.cancel()
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val photoRequest = remember(file.id, file.lastModified, targetPhotoSize, isLowRamPreview) {
-                            ImageRequest.Builder(context)
-                                .data(FileUtils.fastDisplayUri(file))
-                                .size(targetPhotoSize)
-                                .precision(Precision.INEXACT)
-                                .bitmapConfig(if (isLowRamPreview) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
-                                .allowRgb565(isLowRamPreview)
-                                .crossfade(false)
-                                .build()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = pagePhotoRequest,
+                                    contentDescription = pageFile.name,
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.High,
+                                    colorFilter = if (isCurrentPage) colorFilter else null,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            if (isCurrentPage) {
+                                                scaleX = zoomScale
+                                                scaleY = zoomScale
+                                                translationX = panOffset.x
+                                                translationY = panOffset.y
+                                            }
+                                        }
+                                        .padding(if (isCurrentPage && zoomScale > 1.05f) 0.dp else 8.dp)
+                                        .clip(RoundedCornerShape(if (isCurrentPage && zoomScale > 1.05f) 0.dp else 14.dp))
+                                )
+                            }
                         }
-                        AsyncImage(
-                            model = photoRequest,
-                            contentDescription = file.name,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
-                            colorFilter = colorFilter,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = zoomScale
-                                    scaleY = zoomScale
-                                    translationX = panOffset.x
-                                    translationY = panOffset.y
-                                }
-                                .padding(if (zoomScale > 1.05f) 0.dp else 10.dp)
-                                .clip(RoundedCornerShape(if (zoomScale > 1.05f) 0.dp else 16.dp))
-                        )
 
                         AnimatedVisibility(
                             visible = photoControlsVisible,
@@ -719,9 +778,9 @@ fun FilePreviewScreen(
                                         modifier = Modifier.testTag("floating_love_star_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Favorite,
-                                            contentDescription = if (file.isStarred) "Remove from Starred" else "Add to Starred",
-                                            tint = if (file.isStarred) Color.White else Color(0xFF3B82F6),
+                                            imageVector = if (file.isStarred) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = if (file.isStarred) "Remove from Favorites" else "Add to Favorites",
+                                            tint = if (file.isStarred) Color(0xFFFF4F8B) else Color.White.copy(alpha = 0.80f),
                                             modifier = Modifier.size(26.dp)
                                         )
                                     }
@@ -764,7 +823,8 @@ fun FilePreviewScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(innerPadding)
+                            .background(if (isVid) Color.Black else MaterialTheme.colorScheme.background)
+                            .padding(if (isVid && !videoControlsVisible) PaddingValues(0.dp) else innerPadding)
                     ) {
                         InAppMediaPlayer(
                             file = file,
@@ -776,6 +836,7 @@ fun FilePreviewScreen(
                             onToggleStar = { onToggleStar(file) },
                             onDelete = { showDeleteConfirm = true },
                             onMoveSafe = if (!file.isInSafeFolder) ({ onMoveSafe(file) }) else null,
+                            onControlsVisibilityChange = if (isVid) { visible -> videoControlsVisible = visible } else null,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -1469,8 +1530,9 @@ fun FilePreviewScreen(
                         }
                     )
                     PreviewMenuActionRow(
-                        icon = if (file.isStarred) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                        label = if (file.isStarred) "Remove from Starred" else "Add to Starred",
+                        icon = if (file.isStarred) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        label = if (file.isStarred) "Remove from Favorites" else "Add to Favorites",
+                        tint = if (file.isStarred) Color(0xFFFF4F8B) else MaterialTheme.colorScheme.onSurface,
                         onClick = {
                             menuExpanded = false
                             onToggleStar(file)

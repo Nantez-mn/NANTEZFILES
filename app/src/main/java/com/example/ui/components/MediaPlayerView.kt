@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
@@ -199,6 +200,7 @@ fun InAppMediaPlayer(
     onToggleStar: () -> Unit = {},
     onDelete: (() -> Unit)? = null,
     onMoveSafe: (() -> Unit)? = null,
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (isVideo) {
@@ -211,6 +213,7 @@ fun InAppMediaPlayer(
             onToggleStar = onToggleStar,
             onDelete = onDelete,
             onMoveSafe = onMoveSafe,
+            onControlsVisibilityChange = onControlsVisibilityChange,
             modifier = modifier
         )
     } else {
@@ -584,6 +587,7 @@ private fun VideoMediaPlayerContent(
     onToggleStar: () -> Unit,
     onDelete: (() -> Unit)? = null,
     onMoveSafe: (() -> Unit)? = null,
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -595,6 +599,10 @@ private fun VideoMediaPlayerContent(
     ) { /* optional notification display permission */ }
 
     var controlsVisible by remember(file.id) { mutableStateOf(true) }
+    val latestOnControlsChange by rememberUpdatedState(onControlsVisibilityChange)
+    LaunchedEffect(controlsVisible) {
+        latestOnControlsChange?.invoke(controlsVisible)
+    }
     var controlInteractionTick by remember { mutableIntStateOf(0) }
     var isTouchingFloatingBar by remember { mutableStateOf(false) }
 
@@ -653,7 +661,7 @@ private fun VideoMediaPlayerContent(
     val errorMessage = if (isCurrentVideo) mediaState.errorMessage else null
     val isFirstFrameRenderedRaw = isCurrentVideo && mediaState.isFirstVideoFrameRendered
     val isFirstFrameRendered = isFirstFrameRenderedRaw ||
-        (isPlaying && positionMs > 450 && mediaState.videoWidth > 0)
+        (isPlaying && positionMs > 650 && mediaState.videoWidth > 0)
     val effectiveCover = videoCover ?: (if (isCurrentVideo) mediaState.albumArt?.takeIf { maxOf(it.width, it.height) >= 320 } else null)
     val isStarred = if (isCurrentVideo) mediaState.currentFile?.isStarred ?: file.isStarred else file.isStarred
 
@@ -715,6 +723,7 @@ private fun VideoMediaPlayerContent(
     val hasPrev = currentIndex > 0
     val hasNext = currentIndex in 0 until activePlaylist.lastIndex
     val latestFileId by rememberUpdatedState(file.id)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
 
     LaunchedEffect(file.id) {
         if (videoCover == null) {
@@ -742,7 +751,7 @@ private fun VideoMediaPlayerContent(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0712))
+            .background(Color.Black)
             .videoStageGestures(
                 context = context,
                 fileId = file.id,
@@ -805,9 +814,9 @@ private fun VideoMediaPlayerContent(
             }
             Surface(
                 modifier = stageModifier,
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFF0D0A16),
-                tonalElevation = 4.dp
+                shape = RoundedCornerShape(if (controlsVisible) 18.dp else 0.dp),
+                color = Color.Black,
+                tonalElevation = 0.dp
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -820,7 +829,7 @@ private fun VideoMediaPlayerContent(
                                     var frameNotified = false
                                     TextureView(ctx).apply {
                                         keepScreenOn = true
-                                        isOpaque = false
+                                        isOpaque = true
                                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                             override fun onSurfaceTextureAvailable(
                                                 surface: SurfaceTexture,
@@ -848,7 +857,7 @@ private fun VideoMediaPlayerContent(
                                             }
 
                                             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                                if (!frameNotified) {
+                                                if (!frameNotified && latestIsPlaying) {
                                                     frameNotified = true
                                                     AudioPlaybackController.markVideoFrameRendered(latestFileId)
                                                 }
@@ -861,8 +870,10 @@ private fun VideoMediaPlayerContent(
                                         view.keepScreenOn = isPlaying
                                     }
                                     val availableTex = view.surfaceTexture
-                                    if (view.isAvailable && availableTex != null && surfaceTextureRef !== availableTex) {
-                                        surfaceTextureRef = availableTex
+                                    if (view.isAvailable && availableTex != null) {
+                                        if (surfaceTextureRef !== availableTex) {
+                                            surfaceTextureRef = availableTex
+                                        }
                                         AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, availableTex)
                                     }
                                 },
@@ -1254,11 +1265,11 @@ private fun TransportControlsCard(
 
                 if (showLoveButton) {
                     CompactControlButton(
-                        icon = Icons.Rounded.Favorite,
-                        label = if (isStarred) "Starred" else "Star",
+                        icon = if (isStarred) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                        label = if (isStarred) "Favorited" else "Favorite",
                         selected = isStarred,
-                        activeTint = if (isStarred) Color(0xFFFF6B8B) else activeTint,
-                        inactiveTint = inactiveTint,
+                        activeTint = Color(0xFFFF4F8B),
+                        inactiveTint = if (floatingOverlay) Color.White.copy(alpha = 0.78f) else inactiveTint,
                         onClick = onToggleStar,
                         modifier = Modifier
                             .weight(1f)

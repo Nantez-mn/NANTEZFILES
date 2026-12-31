@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
@@ -914,10 +915,31 @@ private fun RecentFileCard(
                 )
             }
 
+            if (file.isStarred) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xAA120D1F),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Favorite,
+                            contentDescription = "Favorited",
+                            tint = Color(0xFFFF4F8B),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(10.dp)
+                    .padding(end = if (file.isStarred) 26.dp else 0.dp)
             ) {
                 Text(
                     text = file.name,

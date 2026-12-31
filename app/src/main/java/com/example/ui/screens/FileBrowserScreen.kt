@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Functions
@@ -1736,6 +1737,26 @@ private fun BrowserGridFileCard(
             val metaLabel = remember(sizeLabel, file.parentFolder, compactFourCol) {
                 if (compactFourCol) "" else "$sizeLabel · ${file.parentFolder}"
             }
+            if (file.isStarred) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xAA120D1F),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(if (compactFourCol) 4.dp else 8.dp)
+                        .size(if (compactFourCol) 18.dp else 22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.Favorite,
+                            contentDescription = "Favorited",
+                            tint = Color(0xFFFF4F8B),
+                            modifier = Modifier.size(if (compactFourCol) 11.dp else 13.dp)
+                        )
+                    }
+                }
+            }
+
             if (hideFilenameShowSizeOnly) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1759,6 +1780,7 @@ private fun BrowserGridFileCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(if (compactFourCol) 5.dp else 10.dp)
+                        .padding(end = if (file.isStarred) (if (compactFourCol) 20.dp else 26.dp) else 0.dp)
                 ) {
                     Text(
                         text = file.name,

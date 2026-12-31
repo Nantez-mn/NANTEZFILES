@@ -19,25 +19,29 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Generate debug keystore
+      - name: Generate CI signing keystore
         run: |
-          rm -f debug.keystore
-          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          rm -f /tmp/ci-upload-key.jks
+          keytool -genkeypair -v -keystore /tmp/ci-upload-key.jks -storepass android -alias upload -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=NantezFiles,O=Nantez,C=US"
 
-      - name: Build APK
+      - name: Build shrunk Release APK
+        env:
+          KEYSTORE_PATH: /tmp/ci-upload-key.jks
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
         run: |
           if [ -f "./gradlew" ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --no-configuration-cache
+            ./gradlew assembleRelease --no-configuration-cache
           else
-            gradle assembleDebug --no-configuration-cache
+            gradle assembleRelease --no-configuration-cache
           fi
 
       - name: Upload APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -t APK_FILES < <(find . -path "*/build/outputs/apk/debug/*.apk" -type f)
+          mapfile -t APK_FILES < <(find . -path "*/build/outputs/apk/release/*.apk" -type f)
           if [ "${#APK_FILES[@]}" -eq 0 ]; then
             echo "No APK found!"
             exit 1
