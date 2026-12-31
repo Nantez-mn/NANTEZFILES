@@ -47,12 +47,16 @@ class AudioPlaybackService : Service() {
         AudioPlaybackController.init(applicationContext)
         ensureNotificationChannel()
         initMediaSession()
+        val initialState = AudioPlaybackController.state.value
+        if (initialState.currentFile != null) {
+            applyPlaybackState(initialState)
+        }
         observePlaybackState()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val st = AudioPlaybackController.state.value
-        if (!st.isPlaying) {
+        if (!st.isPlaying && !(st.backgroundVideoPlay && st.errorMessage == null)) {
             dismissServiceAndPlayback()
         } else {
             runCatching { applyPlaybackState(st) }
@@ -158,22 +162,29 @@ class AudioPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_PLAY_OR_RESUME -> AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
-            ACTION_PAUSE -> AudioPlaybackController.pause()
-            ACTION_TOGGLE -> {
-                if (AudioPlaybackController.state.value.currentFile == null) {
-                    AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
-                } else {
-                    AudioPlaybackController.togglePlayPause()
-                }
+        if (intent == null) {
+            // Android LMK restarted this START_STICKY service after killing the process in the background.
+            if (AudioPlaybackController.wasPlayingBeforeKill()) {
+                AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
             }
-            ACTION_NEXT -> AudioPlaybackController.playNext()
-            ACTION_PREV -> AudioPlaybackController.playPrevious()
-            ACTION_TOGGLE_STAR -> AudioPlaybackController.toggleCurrentStar()
-            ACTION_STOP -> {
-                dismissServiceAndPlayback()
-                return START_NOT_STICKY
+        } else {
+            when (intent.action) {
+                ACTION_PLAY_OR_RESUME -> AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
+                ACTION_PAUSE -> AudioPlaybackController.pause()
+                ACTION_TOGGLE -> {
+                    if (AudioPlaybackController.state.value.currentFile == null) {
+                        AudioPlaybackController.resumeOrPlayLastAudio(applicationContext)
+                    } else {
+                        AudioPlaybackController.togglePlayPause()
+                    }
+                }
+                ACTION_NEXT -> AudioPlaybackController.playNext()
+                ACTION_PREV -> AudioPlaybackController.playPrevious()
+                ACTION_TOGGLE_STAR -> AudioPlaybackController.toggleCurrentStar()
+                ACTION_STOP -> {
+                    dismissServiceAndPlayback()
+                    return START_NOT_STICKY
+                }
             }
         }
 
@@ -192,10 +203,11 @@ class AudioPlaybackService : Service() {
     private fun applyPlaybackState(state: AudioPlaybackState) {
         updateMediaSession(state)
         val notification = buildNotification(state)
-        // Stay foreground during active playback OR track transitions/buffering so Android 12+ / Samsung One UI
-        // doesn't kill the audio player mid-queue in the background.
-        val keepForeground = state.isPlaying || (!state.isPrepared && state.errorMessage == null) ||
-            (!state.isVideo && state.errorMessage == null)
+        // Stay foreground during active playback, track transitions/buffering, audio sessions, or background video
+        // so Android 12+ / Samsung One UI / low-RAM OEM killers don't terminate the player mid-queue.
+        val keepForeground = state.isPlaying ||
+            (!state.isPrepared && state.errorMessage == null) ||
+            ((!state.isVideo || state.backgroundVideoPlay) && state.errorMessage == null)
         if (keepForeground) {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK

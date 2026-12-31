@@ -56,10 +56,17 @@ class NantezApplication : Application(), ImageLoaderFactory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         trimThumbnailCaches(level)
-        com.example.media.AudioPlaybackController.trimMemory(
-            aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        )
-        Coil.imageLoader(this).memoryCache?.trimMemory(level)
+        @Suppress("DEPRECATION")
+        val isUnderPressure = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        com.example.media.AudioPlaybackController.trimMemory(aggressive = isUnderPressure)
+        val coilCache = Coil.imageLoader(this).memoryCache
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            // Drop UI bitmap caches while app is in background so low-RAM LMK keeps audio playback alive.
+            coilCache?.clear()
+        } else {
+            coilCache?.trimMemory(level)
+        }
     }
 
     override fun onLowMemory() {

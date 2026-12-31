@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -540,6 +544,80 @@ fun VioletFilesApp(
                                 viewModel.performManualScan()
                             },
                             modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+
+                        val drawerLifecycleOwner = LocalLifecycleOwner.current
+                        var isBatteryUnrestricted by remember {
+                            mutableStateOf(
+                                (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                                    ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                            )
+                        }
+                        DisposableEffect(drawerLifecycleOwner, context) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    isBatteryUnrestricted =
+                                        (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                                            ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                }
+                            }
+                            drawerLifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { drawerLifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
+                        LaunchedEffect(drawerState.isOpen) {
+                            if (drawerState.isOpen) {
+                                isBatteryUnrestricted =
+                                    (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                                        ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                            }
+                        }
+
+                        NavigationDrawerItem(
+                            label = {
+                                Column {
+                                    Text("Keep Playing in Background")
+                                    Text(
+                                        text = if (isBatteryUnrestricted) "Battery unrestricted" else "Tap to allow unrestricted",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isBatteryUnrestricted) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (isBatteryUnrestricted) Icons.Rounded.CheckCircle else Icons.Rounded.BatteryChargingFull,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                val opened = runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                    true
+                                }.getOrDefault(false)
+                                if (!opened) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp)
+                                .testTag("drawer_battery_unrestricted_item")
                         )
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))

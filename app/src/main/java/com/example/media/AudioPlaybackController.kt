@@ -631,10 +631,21 @@ object AudioPlaybackController {
         editor.apply()
     }
 
+    private fun setWasPlayingBeforeKill(playing: Boolean) {
+        playbackPrefs?.edit()?.putBoolean("was_playing_before_kill", playing)?.apply()
+    }
+
+    fun wasPlayingBeforeKill(): Boolean {
+        return playbackPrefs?.getBoolean("was_playing_before_kill", false) == true
+    }
+
     private fun clearPersistedLastAudio() {
         restoredPendingSeekMs = 0
         savedQueueIds = emptyList()
-        playbackPrefs?.edit()?.remove("last_audio_id")?.apply()
+        playbackPrefs?.edit()
+            ?.remove("last_audio_id")
+            ?.putBoolean("was_playing_before_kill", false)
+            ?.apply()
     }
 
     private fun resolveFreshFileSizeBytes(ctx: Context, file: ManagedFile): Long {
@@ -658,15 +669,15 @@ object AudioPlaybackController {
 
     private fun isPlayableMedia(file: ManagedFile): Boolean = file.sizeBytes > 0L
 
-    private fun acquireCpuWakeLock(ctx: Context) {
+    private fun acquireCpuWakeLock(ctx: Context, renew: Boolean = false) {
         runCatching {
             val existing = cpuWakeLock
-            if (existing?.isHeld == true) return
+            if (!renew && existing?.isHeld == true) return
             val lock = existing ?: (ctx.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nantez:AudioPlaybackWakeLock")
                 ?.apply { setReferenceCounted(false) }
                 ?.also { cpuWakeLock = it }
-            lock?.acquire(30L * 60L * 1000L)
+            lock?.acquire(4L * 60L * 60L * 1000L)
         }
     }
 
@@ -809,6 +820,7 @@ object AudioPlaybackController {
             return
         }
         releaseCpuWakeLock()
+        setWasPlayingBeforeKill(false)
         _state.update {
             it.copy(
                 playlist = cleaned,
@@ -1088,7 +1100,7 @@ object AudioPlaybackController {
                 val coverDim = if (isLowRamMode) 360 else 480
                 val readAheadBytes = when {
                     isUltraLowRamMode -> 0
-                    isLowRamMode -> 32 * 1024
+                    isLowRamMode -> 0
                     else -> 64 * 1024
                 }
                 for (item in targets) {
@@ -1108,9 +1120,9 @@ object AudioPlaybackController {
                     }
                 }
             } else {
+                // On low-RAM devices, never keep a second MediaPlayer codec allocated in RAM.
                 val preloadCap = when {
-                    isUltraLowRamMode -> 0
-                    isLowRamMode -> 1
+                    isUltraLowRamMode || isLowRamMode -> 0
                     else -> 1
                 }
                 val topPlayerIds = targets.take(preloadCap).map { it.id }.toSet()
@@ -1522,7 +1534,7 @@ object AudioPlaybackController {
         val isRapidSwitch = isVideo && (nowRt - lastTrackSwitchUptimeMs) in 1L..240L
         lastTrackSwitchUptimeMs = nowRt
         val gen = playbackGeneration.incrementAndGet()
-        acquireCpuWakeLock(ctx)
+        acquireCpuWakeLock(ctx, renew = true)
         prepareJob?.cancel()
         prefetchJob?.cancel()
         metaJob?.cancel()
@@ -1678,12 +1690,14 @@ object AudioPlaybackController {
                 }
                 if (!isVideo) {
                     persistLastPlayedAudio(file, targetSeek, totalDur, queueTitle, playlist)
+                    setWasPlayingBeforeKill(true)
                 }
                 startPositionTicker()
                 syncForegroundService(ctx)
                 prefetchSurroundingMedia(ctx, playlist, file.id, isVideo = isVideo)
             }.onFailure { err ->
                 releaseCpuWakeLock()
+                setWasPlayingBeforeKill(false)
                 _state.update {
                     it.copy(
                         isPrepared = false,
@@ -1769,6 +1783,7 @@ object AudioPlaybackController {
                 PlaybackPlayMode.LOOP_ONE -> return@setOnCompletionListener
                 PlaybackPlayMode.OFF -> {
                     releaseCpuWakeLock()
+                    setWasPlayingBeforeKill(false)
                     _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                     stopPositionTicker()
                     syncForegroundService(ctx)
@@ -1781,11 +1796,12 @@ object AudioPlaybackController {
                         else -> null
                     }
                     if (nextItem != null) {
-                        acquireCpuWakeLock(ctx)
+                        acquireCpuWakeLock(ctx, renew = true)
                         recordShuffleHistory(file.id)
                         startTrackInternal(ctx, nextItem, list, st.activeQueueTitle, isVideo = false)
                     } else {
                         releaseCpuWakeLock()
+                        setWasPlayingBeforeKill(false)
                         _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                         stopPositionTicker()
                         syncForegroundService(ctx)
@@ -1794,7 +1810,7 @@ object AudioPlaybackController {
                 PlaybackPlayMode.SHUFFLE -> {
                     val candidates = list.filter { it.id != file.id }
                     if (candidates.isNotEmpty()) {
-                        acquireCpuWakeLock(ctx)
+                        acquireCpuWakeLock(ctx, renew = true)
                         recordShuffleHistory(file.id)
                         val pick = candidates.random()
                         startTrackInternal(ctx, pick, list, st.activeQueueTitle, isVideo = false)
@@ -1806,6 +1822,7 @@ object AudioPlaybackController {
                         }
                     } else {
                         releaseCpuWakeLock()
+                        setWasPlayingBeforeKill(false)
                         _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                         stopPositionTicker()
                         syncForegroundService(ctx)
@@ -1827,6 +1844,7 @@ object AudioPlaybackController {
                     return@setOnErrorListener true
                 }
                 releaseCpuWakeLock()
+                setWasPlayingBeforeKill(false)
                 val friendlyMsg = when (extra) {
                     MediaPlayer.MEDIA_ERROR_UNSUPPORTED -> "This file uses an unsupported codec. Open in another player or convert to MP4/MP3."
                     MediaPlayer.MEDIA_ERROR_MALFORMED -> "This media file appears damaged or truncated. Try opening externally."
@@ -2015,6 +2033,7 @@ object AudioPlaybackController {
         if (!nowPlaying) {
             stopPositionTicker()
             releaseCpuWakeLock()
+            setWasPlayingBeforeKill(false)
             val queue = if (!st.isVideo && st.currentFile != null) {
                 resolveContinuationQueue(st.currentFile, st.playlist, isVideo = false)
             } else st.playlist
@@ -2025,7 +2044,10 @@ object AudioPlaybackController {
                 saveVideoResumePosition(st.currentFile.id, resolvedPos, st.durationMs)
             }
         } else {
-            acquireCpuWakeLock(ctx)
+            acquireCpuWakeLock(ctx, renew = true)
+            if (!st.isVideo) {
+                setWasPlayingBeforeKill(true)
+            }
             val dur = st.durationMs
             val queue = if (!st.isVideo && st.currentFile != null) {
                 resolveContinuationQueue(st.currentFile, st.playlist, isVideo = false)
@@ -2053,6 +2075,7 @@ object AudioPlaybackController {
         } ?: return
         stopPositionTicker()
         releaseCpuWakeLock()
+        setWasPlayingBeforeKill(false)
         _state.update { it.copy(isPlaying = false, positionMs = curPos) }
         if (!st.isVideo && st.currentFile != null) {
             persistLastPlayedAudio(st.currentFile, curPos, st.durationMs, st.activeQueueTitle, st.playlist)
@@ -2604,6 +2627,7 @@ object AudioPlaybackController {
         val wasAudio = !_state.value.isVideo
         stopPositionTicker()
         releaseCpuWakeLock()
+        setWasPlayingBeforeKill(false)
         prefetchJob?.cancel()
         metaJob?.cancel()
         releasePlayerAndEffects()
