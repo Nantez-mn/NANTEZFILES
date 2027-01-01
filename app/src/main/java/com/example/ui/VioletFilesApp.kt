@@ -1198,16 +1198,16 @@ fun VioletFilesApp(
                                 onOpenExternal = ::openExternal,
                                 onDeleteAndExit = { f ->
                                     val nextSibling = pickSiblingAfterDelete(playlist, f.id)
-                                    val remaining = playlist.filterNot { it.id == f.id }
+                                    val remaining = playlist.filterNot { it.id == f.id }.distinctBy { it.id }
+                                    val advancingToMedia = nextSibling != null &&
+                                        (MediaFormats.isVideo(nextSibling) || MediaFormats.isAudio(nextSibling))
                                     recentlyDeletedIds = recentlyDeletedIds + f.id
                                     previewSessionPlaylist = remaining
                                     previewPlaylistExplicit = true
                                     AudioPlaybackController.removeDeletedFromQueue(setOf(f.id))
-                                    // Detach audio/video controller if deleting the currently active track.
-                                    if (audioState.currentFile?.id == f.id) {
-                                        if (nextSibling == null || (!MediaFormats.isVideo(nextSibling) && !MediaFormats.isAudio(nextSibling))) {
-                                            AudioPlaybackController.stopAndDismiss()
-                                        }
+                                    // Only stop the foreground service when NOT advancing straight into the next media sibling.
+                                    if (audioState.currentFile?.id == f.id && !advancingToMedia) {
+                                        AudioPlaybackController.stopAndDismiss()
                                     }
                                     if (nextSibling != null) {
                                         previewTargetId = nextSibling.id
@@ -1218,7 +1218,15 @@ fun VioletFilesApp(
                                         recentlyDeletedIds = emptySet()
                                         safePopBackStack()
                                     }
-                                    viewModel.deleteFiles(listOf(f))
+                                    viewModel.deleteFiles(
+                                        files = listOf(f),
+                                        stopPlaybackIfCurrent = !advancingToMedia,
+                                        onResult = { moved ->
+                                            if (moved == 0) {
+                                                recentlyDeletedIds = recentlyDeletedIds - f.id
+                                            }
+                                        }
+                                    )
                                 },
                                 onCopyTo = { f -> pendingTransferDialog = listOf(f) to true },
                                 onMoveTo = { f -> pendingTransferDialog = listOf(f) to false },

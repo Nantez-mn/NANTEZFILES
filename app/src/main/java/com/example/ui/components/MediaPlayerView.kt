@@ -10,7 +10,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
 import android.view.SurfaceHolder
-import android.view.TextureView
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -610,7 +610,6 @@ private fun VideoMediaPlayerContent(
     var seekSliderMs by remember(file.id) { mutableFloatStateOf(0f) }
 
     var videoCover by remember(file.id) { mutableStateOf(peekFullVideoCoverFromMemory(file)) }
-    var surfaceTextureRef by remember(file.id) { mutableStateOf<SurfaceTexture?>(null) }
 
     LaunchedEffect(file.id) {
         val cover = videoCover ?: peekFullVideoCoverFromMemory(file)
@@ -642,12 +641,6 @@ private fun VideoMediaPlayerContent(
         }
     }
 
-    LaunchedEffect(file.id, surfaceTextureRef) {
-        val st = surfaceTextureRef
-        if (st != null) {
-            AudioPlaybackController.attachVideoSurfaceTexture(file.id, st)
-        }
-    }
 
     val isCurrentVideo = mediaState.isVideo && mediaState.currentFile?.id == file.id
     val isPrepared = isCurrentVideo && mediaState.isPrepared
@@ -659,9 +652,7 @@ private fun VideoMediaPlayerContent(
     val durationMs = if (isCurrentVideo) mediaState.durationMs else 0
     val positionMs = if (isCurrentVideo) mediaState.positionMs else 0
     val errorMessage = if (isCurrentVideo) mediaState.errorMessage else null
-    val isFirstFrameRenderedRaw = isCurrentVideo && mediaState.isFirstVideoFrameRendered
-    val isFirstFrameRendered = isFirstFrameRenderedRaw ||
-        (isPlaying && positionMs > 650 && mediaState.videoWidth > 0)
+    val isFirstFrameRendered = isCurrentVideo && mediaState.isFirstVideoFrameRendered
     val effectiveCover = videoCover ?: (if (isCurrentVideo) mediaState.albumArt?.takeIf { maxOf(it.width, it.height) >= 320 } else null)
     val isStarred = if (isCurrentVideo) mediaState.currentFile?.isStarred ?: file.isStarred else file.isStarred
 
@@ -801,20 +792,25 @@ private fun VideoMediaPlayerContent(
             } else 16f / 9f
             val boxW = maxWidth
             val boxH = maxHeight
+            val stageClip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && controlsVisible) {
+                RoundedCornerShape(18.dp)
+            } else {
+                androidx.compose.ui.graphics.RectangleShape
+            }
             val stageModifier = if (boxW > 0.dp && boxH > 0.dp && (boxW / boxH) > safeRatio) {
                 Modifier
                     .height(boxH)
                     .width(boxH * safeRatio)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(stageClip)
             } else {
                 Modifier
                     .width(boxW)
                     .height(if (boxW > 0.dp) (boxW / safeRatio).coerceAtMost(boxH) else boxH)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(stageClip)
             }
             Surface(
                 modifier = stageModifier,
-                shape = RoundedCornerShape(if (controlsVisible) 18.dp else 0.dp),
+                shape = stageClip,
                 color = Color.Black,
                 tonalElevation = 0.dp
             ) {
@@ -826,56 +822,39 @@ private fun VideoMediaPlayerContent(
                         key(file.id) {
                             AndroidView(
                                 factory = { ctx ->
-                                    var frameNotified = false
-                                    TextureView(ctx).apply {
-                                        keepScreenOn = true
-                                        isOpaque = true
-                                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                            override fun onSurfaceTextureAvailable(
-                                                surface: SurfaceTexture,
+                                    SurfaceView(ctx).apply {
+                                        keepScreenOn = latestIsPlaying
+                                        setZOrderMediaOverlay(false)
+                                        holder.addCallback(object : SurfaceHolder.Callback {
+                                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                                AudioPlaybackController.attachVideoSurfaceView(latestFileId, this@apply)
+                                            }
+
+                                            override fun surfaceChanged(
+                                                holder: SurfaceHolder,
+                                                format: Int,
                                                 width: Int,
                                                 height: Int
                                             ) {
-                                                frameNotified = false
-                                                surfaceTextureRef = surface
-                                                AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, surface)
+                                                AudioPlaybackController.attachVideoSurfaceView(latestFileId, this@apply)
                                             }
 
-                                            override fun onSurfaceTextureSizeChanged(
-                                                surface: SurfaceTexture,
-                                                width: Int,
-                                                height: Int
-                                            ) {
-                                                surfaceTextureRef = surface
-                                                AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, surface)
+                                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                                AudioPlaybackController.detachVideoSurfaceView(this@apply)
                                             }
-
-                                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                                if (surfaceTextureRef === surface) surfaceTextureRef = null
-                                                AudioPlaybackController.detachVideoSurfaceTexture(surface)
-                                                return true
-                                            }
-
-                                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                                if (!frameNotified && latestIsPlaying) {
-                                                    frameNotified = true
-                                                    AudioPlaybackController.markVideoFrameRendered(latestFileId)
-                                                }
-                                            }
-                                        }
+                                        })
                                     }
                                 },
                                 update = { view ->
                                     if (view.keepScreenOn != isPlaying) {
                                         view.keepScreenOn = isPlaying
                                     }
-                                    val availableTex = view.surfaceTexture
-                                    if (view.isAvailable && availableTex != null) {
-                                        if (surfaceTextureRef !== availableTex) {
-                                            surfaceTextureRef = availableTex
-                                        }
-                                        AudioPlaybackController.attachVideoSurfaceTexture(latestFileId, availableTex)
+                                    if (view.holder.surface?.isValid == true) {
+                                        AudioPlaybackController.attachVideoSurfaceView(latestFileId, view)
                                     }
+                                },
+                                onRelease = { view ->
+                                    AudioPlaybackController.detachVideoSurfaceView(view)
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()

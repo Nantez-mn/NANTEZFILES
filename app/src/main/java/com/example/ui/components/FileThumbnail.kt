@@ -414,6 +414,19 @@ fun trimThumbnailCaches(level: Int) {
     }
 }
 
+fun evictThumbnailForIds(ids: Set<String>) {
+    if (ids.isEmpty()) return
+    fun evictFrom(cache: android.util.LruCache<String, Bitmap>) {
+        runCatching {
+            val keys = cache.snapshot().keys.filter { key -> ids.any { id -> key.startsWith("${id}_") || key == id } }
+            keys.forEach { cache.remove(it) }
+        }
+    }
+    evictFrom(videoThumbCache)
+    evictFrom(fullVideoCoverCache)
+    evictFrom(pdfCoverCache)
+}
+
 @Volatile
 private var thumbDirReady = false
 

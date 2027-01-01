@@ -97,6 +97,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -531,30 +532,37 @@ fun FilePreviewScreen(
                     }
 
                     val photoList = remember(siblingPlaylist, file) {
-                        if (siblingPlaylist.isNotEmpty() && siblingPlaylist.any { it.id == file.id }) {
+                        val base = if (siblingPlaylist.isNotEmpty() && siblingPlaylist.any { it.id == file.id }) {
                             siblingPlaylist
                         } else {
                             listOf(file)
                         }
+                        base.distinctBy { it.id }.ifEmpty { listOf(file) }
                     }
                     val initialPage = remember(photoList) {
-                        photoList.indexOfFirst { it.id == file.id }.coerceAtLeast(0)
+                        photoList.indexOfFirst { it.id == file.id }.coerceIn(0, photoList.lastIndex.coerceAtLeast(0))
                     }
                     val pagerState = rememberPagerState(
                         initialPage = initialPage,
                         pageCount = { photoList.size.coerceAtLeast(1) }
                     )
+                    val latestFileId by rememberUpdatedState(file.id)
+                    val latestOnSelectSibling by rememberUpdatedState(onSelectSibling)
                     LaunchedEffect(file.id, photoList) {
                         val targetIdx = photoList.indexOfFirst { it.id == file.id }
-                        if (targetIdx in photoList.indices && targetIdx != pagerState.currentPage) {
-                            pagerState.scrollToPage(targetIdx)
+                        if (targetIdx in photoList.indices) {
+                            val clampedCurrent = pagerState.currentPage.coerceIn(0, photoList.lastIndex)
+                            if (targetIdx != clampedCurrent || targetIdx != pagerState.currentPage) {
+                                runCatching { pagerState.scrollToPage(targetIdx) }
+                            }
                         }
                     }
                     LaunchedEffect(pagerState, photoList) {
                         snapshotFlow { pagerState.settledPage }.collect { page ->
-                            val settled = photoList.getOrNull(page)
-                            if (settled != null && settled.id != file.id) {
-                                onSelectSibling(settled)
+                            if (pagerState.isScrollInProgress || page != pagerState.currentPage) return@collect
+                            val settled = photoList.getOrNull(page) ?: return@collect
+                            if (settled.id != latestFileId) {
+                                latestOnSelectSibling(settled)
                             }
                         }
                     }
@@ -571,7 +579,7 @@ fun FilePreviewScreen(
                             state = pagerState,
                             beyondViewportPageCount = if (isLowRamPreview) 0 else 1,
                             userScrollEnabled = zoomScale <= 1.05f,
-                            key = { idx -> photoList.getOrNull(idx)?.id ?: idx },
+                            key = { idx -> photoList.getOrNull(idx)?.id ?: "empty_$idx" },
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
                             val pageFile = photoList.getOrNull(pageIdx) ?: file

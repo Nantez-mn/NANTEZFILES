@@ -373,13 +373,14 @@ fun FileBrowserScreen(
             }
         }
         val q = browserQuery.trim()
-        if (q.isEmpty()) byFolderCategory else {
+        val result = if (q.isEmpty()) byFolderCategory else {
             byFolderCategory.filter {
                 it.name.contains(q, ignoreCase = true) ||
                     it.parentFolder.contains(q, ignoreCase = true) ||
                     it.extension.contains(q, ignoreCase = true)
             }
         }
+        result.distinctBy { it.id }
     }
 
     val displayedTotalBytes = remember(displayedFiles, isDocumentCategoryScreen) {

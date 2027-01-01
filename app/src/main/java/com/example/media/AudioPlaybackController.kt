@@ -29,6 +29,7 @@ import android.graphics.SurfaceTexture
 import android.util.LruCache
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import com.example.model.FileCategory
@@ -949,7 +950,9 @@ object AudioPlaybackController {
         val current = _state.value.currentFile
         val cover = initialCover?.takeIf { maxOf(it.width, it.height) >= 320 }
             ?: peekFullVideoCoverFromMemory(file)
-        if (current?.id == file.id && _state.value.isVideo && mediaPlayer != null && _state.value.errorMessage == null) {
+        if (current?.id == file.id && _state.value.isVideo &&
+            (ExoVideoEngine.hasPlayer || mediaPlayer != null) && _state.value.errorMessage == null
+        ) {
             _state.update { st ->
                 st.copy(
                     playlist = rawPool,
@@ -1450,6 +1453,15 @@ object AudioPlaybackController {
         }
     }
 
+    fun attachVideoSurfaceView(fileId: String, surfaceView: SurfaceView) {
+        currentSurfaceFileId = fileId
+        ExoVideoEngine.attachSurfaceView(fileId, surfaceView)
+    }
+
+    fun detachVideoSurfaceView(surfaceView: SurfaceView) {
+        ExoVideoEngine.detachSurfaceView(surfaceView)
+    }
+
     fun detachVideoSurface(holder: SurfaceHolder) {
         if (currentSurfaceHolder === holder) {
             currentSurfaceHolder = null
@@ -1480,6 +1492,10 @@ object AudioPlaybackController {
 
     fun setVideoLooping(loop: Boolean) {
         _state.update { it.copy(isLooping = loop) }
+        if (_state.value.isVideo && ExoVideoEngine.hasPlayer) {
+            ExoVideoEngine.setLooping(loop)
+            return
+        }
         val player = mediaPlayer ?: return
         if (_state.value.isPrepared) {
             withActivePlayerLock(player) { it.isLooping = loop }
@@ -1488,6 +1504,11 @@ object AudioPlaybackController {
 
     fun setPlaybackSpeed(speed: Float) {
         _state.update { it.copy(playbackSpeed = speed) }
+        if (_state.value.isVideo && ExoVideoEngine.hasPlayer) {
+            ExoVideoEngine.setSpeed(speed)
+            appContext?.let { syncForegroundService(it) }
+            return
+        }
         val player = mediaPlayer
         if (player != null && _state.value.isPrepared) {
             withActivePlayerLock(player) { mp ->
@@ -1505,8 +1526,12 @@ object AudioPlaybackController {
         val st = _state.value
         val curFile = st.currentFile
         if (curFile != null && st.isVideo) {
-            val player = mediaPlayer
-            val curPos = if (player != null) withActivePlayerLock(player) { it.currentPosition } ?: st.positionMs else st.positionMs
+            val curPos = if (ExoVideoEngine.hasPlayer) {
+                ExoVideoEngine.currentPositionMs
+            } else {
+                val player = mediaPlayer
+                if (player != null) withActivePlayerLock(player) { it.currentPosition } ?: st.positionMs else st.positionMs
+            }
             saveVideoResumePosition(curFile.id, curPos, st.durationMs)
             if (!st.backgroundVideoPlay) {
                 stopAndDismiss()
@@ -1526,8 +1551,12 @@ object AudioPlaybackController {
         val prevState = _state.value
         val prevFile = prevState.currentFile
         if (prevFile != null && prevState.isVideo && prevFile.id != file.id) {
-            val oldPlayer = mediaPlayer
-            val prevPos = if (oldPlayer != null) withActivePlayerLock(oldPlayer) { it.currentPosition } ?: prevState.positionMs else prevState.positionMs
+            val prevPos = if (ExoVideoEngine.hasPlayer && ExoVideoEngine.currentFileId == prevFile.id) {
+                ExoVideoEngine.currentPositionMs
+            } else {
+                val oldPlayer = mediaPlayer
+                if (oldPlayer != null) withActivePlayerLock(oldPlayer) { it.currentPosition } ?: prevState.positionMs else prevState.positionMs
+            }
             saveVideoResumePosition(prevFile.id, prevPos, prevState.durationMs)
         }
         val nowRt = android.os.SystemClock.uptimeMillis()
@@ -1538,7 +1567,7 @@ object AudioPlaybackController {
         prepareJob?.cancel()
         prefetchJob?.cancel()
         metaJob?.cancel()
-        releasePlayerAndEffects(bumpGeneration = false)
+        releasePlayerAndEffects(bumpGeneration = false, keepExoVideoPlayer = isVideo)
         refreshSystemVolume()
 
         val fallbackTitle = file.name.substringBeforeLast('.').ifBlank { file.name }
@@ -1572,7 +1601,18 @@ object AudioPlaybackController {
         }
 
         if (!isVideo) {
+            ExoVideoEngine.release()
             persistLastPlayedAudio(file, initialSeekMs, 0, queueTitle, playlist)
+        } else {
+            startExoVideoInternal(
+                ctx = ctx,
+                gen = gen,
+                file = file,
+                playlist = playlist,
+                queueTitle = queueTitle,
+                initialSeekMs = initialSeekMs
+            )
+            return
         }
 
         // Never reuse surface-less preloaded video MediaPlayers — Samsung/Android MediaCodec often outputs blank black video
@@ -1988,9 +2028,181 @@ object AudioPlaybackController {
         }
     }
 
+    private fun startExoVideoInternal(
+        ctx: Context,
+        gen: Long,
+        file: ManagedFile,
+        playlist: List<ManagedFile>,
+        queueTitle: String,
+        initialSeekMs: Int
+    ) {
+        val stNow = _state.value
+        val vol = when {
+            stNow.isMuted -> 0f
+            stNow.balanceEnabled -> ((stNow.leftBalance + stNow.rightBalance) * 0.5f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        currentSurfaceFileId = file.id
+        ExoVideoEngine.play(
+            ctx = ctx,
+            scope = scope,
+            file = file,
+            initialSeekMs = initialSeekMs,
+            looping = stNow.isLooping,
+            speed = stNow.playbackSpeed,
+            volume = vol,
+            lowRam = isLowRamMode || isUltraLowRamMode,
+            listener = object : ExoVideoEngine.Listener {
+                override fun onVideoPrepared(fileId: String, durationMs: Int, isPlaying: Boolean) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    consecutiveErrorSkips = 0
+                    _state.update {
+                        it.copy(
+                            isPrepared = true,
+                            isPlaying = isPlaying,
+                            durationMs = durationMs.coerceAtLeast(it.durationMs),
+                            positionMs = ExoVideoEngine.currentPositionMs,
+                            errorMessage = null
+                        )
+                    }
+                    if (isPlaying) {
+                        startPositionTicker()
+                    }
+                    syncForegroundService(ctx)
+                    prefetchSurroundingMedia(ctx, playlist, file.id, isVideo = true)
+                }
+
+                override fun onVideoPlayingChanged(fileId: String, isPlaying: Boolean) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    _state.update { it.copy(isPlaying = isPlaying, positionMs = ExoVideoEngine.currentPositionMs) }
+                    if (isPlaying) {
+                        acquireCpuWakeLock(ctx, renew = true)
+                        startPositionTicker()
+                    } else {
+                        stopPositionTicker()
+                        releaseCpuWakeLock()
+                        saveVideoResumePosition(fileId, ExoVideoEngine.currentPositionMs, _state.value.durationMs)
+                    }
+                    syncForegroundService(ctx)
+                }
+
+                override fun onVideoSizeChanged(fileId: String, width: Int, height: Int) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    if (width > 0 && height > 0) {
+                        _state.update { it.copy(videoWidth = width, videoHeight = height) }
+                    }
+                }
+
+                override fun onFirstFrameRendered(fileId: String) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    _state.update { it.copy(isFirstVideoFrameRendered = true) }
+                }
+
+                override fun onVideoEnded(fileId: String) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    val st = _state.value
+                    val list = resolveContinuationQueue(file, st.playlist, isVideo = true)
+                    clearVideoResumePosition(file.id)
+                    when (st.playMode) {
+                        PlaybackPlayMode.LOOP_ONE -> {
+                            ExoVideoEngine.seekTo(0)
+                            ExoVideoEngine.resume()
+                            _state.update { it.copy(isPlaying = true, positionMs = 0) }
+                        }
+                        PlaybackPlayMode.OFF -> {
+                            releaseCpuWakeLock()
+                            stopPositionTicker()
+                            _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
+                            syncForegroundService(ctx)
+                        }
+                        PlaybackPlayMode.SHUFFLE -> {
+                            val candidates = list.filter { it.id != file.id }
+                            if (candidates.isNotEmpty()) {
+                                recordShuffleHistory(file.id)
+                                val pick = candidates.random()
+                                currentSurfaceFileId = pick.id
+                                _autoSwitchedFile.tryEmit(file.id to pick)
+                                startTrackInternal(
+                                    ctx = ctx,
+                                    file = pick,
+                                    playlist = list,
+                                    queueTitle = st.activeQueueTitle,
+                                    isVideo = true,
+                                    initialSeekMs = getSavedVideoResumePosition(pick.id)
+                                )
+                            } else {
+                                releaseCpuWakeLock()
+                                stopPositionTicker()
+                                _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
+                                syncForegroundService(ctx)
+                            }
+                        }
+                        PlaybackPlayMode.FOLLOW_ORDER -> {
+                            val idx = findTrackIndexInQueue(file, list)
+                            if (idx in 0 until list.lastIndex) {
+                                recordShuffleHistory(file.id)
+                                val nextItem = list[idx + 1]
+                                currentSurfaceFileId = nextItem.id
+                                _autoSwitchedFile.tryEmit(file.id to nextItem)
+                                startTrackInternal(
+                                    ctx = ctx,
+                                    file = nextItem,
+                                    playlist = list,
+                                    queueTitle = st.activeQueueTitle,
+                                    isVideo = true,
+                                    initialSeekMs = getSavedVideoResumePosition(nextItem.id)
+                                )
+                            } else {
+                                releaseCpuWakeLock()
+                                stopPositionTicker()
+                                _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
+                                syncForegroundService(ctx)
+                            }
+                        }
+                    }
+                }
+
+                override fun onVideoError(fileId: String, message: String, isMissingFile: Boolean) {
+                    if (playbackGeneration.get() != gen || _state.value.currentFile?.id != fileId) return
+                    stopPositionTicker()
+                    if (isMissingFile) {
+                        val list = resolveContinuationQueue(file, _state.value.playlist, isVideo = true)
+                        handleMissingFileSilently(ctx, file, list, isVideo = true, queueTitle = queueTitle)
+                        return
+                    }
+                    releaseCpuWakeLock()
+                    _state.update {
+                        it.copy(
+                            isPrepared = false,
+                            isPlaying = false,
+                            errorMessage = message
+                        )
+                    }
+                    syncForegroundService(ctx)
+                }
+            }
+        )
+    }
+
     fun togglePlayPause() {
         val ctx = appContext ?: return
         val st = _state.value
+        if (st.isVideo && ExoVideoEngine.hasPlayer) {
+            val nowPlaying = ExoVideoEngine.togglePlayPause()
+            val pos = ExoVideoEngine.currentPositionMs
+            if (nowPlaying) {
+                acquireCpuWakeLock(ctx, renew = true)
+                _state.update { it.copy(isPlaying = true, positionMs = pos) }
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+                releaseCpuWakeLock()
+                _state.update { it.copy(isPlaying = false, positionMs = pos) }
+                st.currentFile?.let { saveVideoResumePosition(it.id, pos, st.durationMs) }
+            }
+            syncForegroundService(ctx)
+            return
+        }
         val player = mediaPlayer
         if (player == null) {
             // Cold-restored last played audio: prepare & resume from saved position on first Play tap
@@ -2064,6 +2276,16 @@ object AudioPlaybackController {
 
     fun pause() {
         val st = _state.value
+        if (st.isVideo && ExoVideoEngine.hasPlayer) {
+            val curPos = ExoVideoEngine.currentPositionMs
+            ExoVideoEngine.pause()
+            stopPositionTicker()
+            releaseCpuWakeLock()
+            _state.update { it.copy(isPlaying = false, positionMs = curPos) }
+            st.currentFile?.let { saveVideoResumePosition(it.id, curPos, st.durationMs) }
+            appContext?.let { syncForegroundService(it) }
+            return
+        }
         val player = mediaPlayer ?: return
         if (!st.isPrepared) return
         val curPos = withActivePlayerLock(player) { mp ->
@@ -2096,6 +2318,15 @@ object AudioPlaybackController {
 
     fun seekTo(targetMs: Int) {
         val st = _state.value
+        if (st.isVideo && ExoVideoEngine.hasPlayer) {
+            val maxDur = st.durationMs.coerceAtLeast(ExoVideoEngine.durationMs).coerceAtLeast(0)
+            val clamped = targetMs.coerceIn(0, maxDur)
+            ExoVideoEngine.seekTo(clamped)
+            _state.update { it.copy(positionMs = clamped) }
+            st.currentFile?.let { saveVideoResumePosition(it.id, clamped, maxDur) }
+            appContext?.let { syncForegroundService(it) }
+            return
+        }
         val player = mediaPlayer ?: return
         if (!st.isPrepared) return
         val maxDur = st.durationMs.coerceAtLeast(0)
@@ -2117,6 +2348,64 @@ object AudioPlaybackController {
 
     fun seekBy(deltaMs: Int) {
         val st = _state.value
+        if (st.isVideo && ExoVideoEngine.hasPlayer) {
+            val livePos = ExoVideoEngine.currentPositionMs.coerceAtLeast(0)
+            val dur = st.durationMs.coerceAtLeast(ExoVideoEngine.durationMs).coerceAtLeast(0)
+            val target = livePos + deltaMs
+            if (deltaMs > 0 && dur > 0 && target >= dur - 250) {
+                val curFile = st.currentFile
+                val ctx = appContext
+                if (curFile != null && ctx != null) {
+                    clearVideoResumePosition(curFile.id)
+                    when (st.playMode) {
+                        PlaybackPlayMode.LOOP_ONE -> seekTo(0)
+                        PlaybackPlayMode.OFF -> {
+                            ExoVideoEngine.pause()
+                            ExoVideoEngine.seekTo(dur)
+                            stopPositionTicker()
+                            releaseCpuWakeLock()
+                            _state.update { it.copy(isPlaying = false, positionMs = dur) }
+                            syncForegroundService(ctx)
+                        }
+                        PlaybackPlayMode.FOLLOW_ORDER -> {
+                            val list = resolveContinuationQueue(curFile, st.playlist, isVideo = true)
+                            val idx = findTrackIndexInQueue(curFile, list)
+                            if (idx in 0 until list.lastIndex) {
+                                val nextItem = list[idx + 1]
+                                currentSurfaceFileId = nextItem.id
+                                _autoSwitchedFile.tryEmit(curFile.id to nextItem)
+                                startTrackInternal(ctx, nextItem, list, st.activeQueueTitle, isVideo = true)
+                            } else {
+                                ExoVideoEngine.pause()
+                                stopPositionTicker()
+                                releaseCpuWakeLock()
+                                _state.update { it.copy(isPlaying = false, positionMs = dur) }
+                                syncForegroundService(ctx)
+                            }
+                        }
+                        PlaybackPlayMode.SHUFFLE -> {
+                            val list = resolveContinuationQueue(curFile, st.playlist, isVideo = true)
+                            val pick = list.filter { it.id != curFile.id && it.sizeBytes > 0L }.randomOrNull()
+                            if (pick != null) {
+                                recordShuffleHistory(curFile.id)
+                                currentSurfaceFileId = pick.id
+                                _autoSwitchedFile.tryEmit(curFile.id to pick)
+                                startTrackInternal(ctx, pick, list, st.activeQueueTitle, isVideo = true)
+                            } else {
+                                ExoVideoEngine.pause()
+                                stopPositionTicker()
+                                releaseCpuWakeLock()
+                                _state.update { it.copy(isPlaying = false, positionMs = dur) }
+                                syncForegroundService(ctx)
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+            seekTo(target.coerceAtLeast(0))
+            return
+        }
         val player = mediaPlayer ?: return
         if (!st.isPrepared) return
         val livePos = (withActivePlayerLock(player) { it.currentPosition } ?: st.positionMs).coerceAtLeast(0)
@@ -2289,7 +2578,9 @@ object AudioPlaybackController {
         val loopSingle = nextMode == PlaybackPlayMode.LOOP_ONE
         _state.update { it.copy(playMode = nextMode, isLooping = loopSingle) }
         playbackPrefs?.edit()?.putString("play_mode", nextMode.name)?.apply()
-        if (_state.value.isPrepared) {
+        if (_state.value.isVideo && ExoVideoEngine.hasPlayer) {
+            ExoVideoEngine.setLooping(loopSingle)
+        } else if (_state.value.isPrepared) {
             runCatching { mediaPlayer?.isLooping = loopSingle }
         }
     }
@@ -2679,9 +2970,18 @@ object AudioPlaybackController {
     }
 
     private fun applyEffectiveVolume(ducked: Boolean) {
-        val player = mediaPlayer ?: return
         val st = _state.value
         val duckFactor = if (ducked) 0.25f else 1.0f
+        if (st.isVideo && ExoVideoEngine.hasPlayer) {
+            val v = when {
+                st.isMuted -> 0f
+                st.balanceEnabled -> ((st.leftBalance + st.rightBalance) * 0.5f * duckFactor).coerceIn(0f, 1f)
+                else -> duckFactor
+            }
+            ExoVideoEngine.setVolume(v)
+            return
+        }
+        val player = mediaPlayer ?: return
         val (l, r) = when {
             st.isMuted -> 0f to 0f
             st.balanceEnabled -> (st.leftBalance * duckFactor) to (st.rightBalance * duckFactor)
@@ -2783,12 +3083,15 @@ object AudioPlaybackController {
         positionJob?.cancel()
         positionJob = scope.launch {
             while (isActive && _state.value.isPrepared && _state.value.isPlaying) {
-                val player = mediaPlayer
-                if (player != null) {
-                    val pos = withActivePlayerLock(player) { it.currentPosition } ?: _state.value.positionMs
-                    val st = _state.value
+                val st = _state.value
+                val livePos: Int? = if (st.isVideo && ExoVideoEngine.hasPlayer) {
+                    ExoVideoEngine.currentPositionMs
+                } else {
+                    mediaPlayer?.let { player -> withActivePlayerLock(player) { it.currentPosition } }
+                }
+                if (livePos != null) {
                     val dur = st.durationMs
-                    val clampedPos = pos.coerceIn(0, dur.coerceAtLeast(pos))
+                    val clampedPos = livePos.coerceIn(0, dur.coerceAtLeast(livePos))
                     _state.update { it.copy(positionMs = clampedPos) }
                     val nowRt = android.os.SystemClock.elapsedRealtime()
                     if (!st.isVideo && st.currentFile != null) {
@@ -2836,11 +3139,14 @@ object AudioPlaybackController {
         }
     }
 
-    private fun releasePlayerAndEffects(bumpGeneration: Boolean = true) {
+    private fun releasePlayerAndEffects(bumpGeneration: Boolean = true, keepExoVideoPlayer: Boolean = false) {
         if (bumpGeneration) {
             playbackGeneration.incrementAndGet()
             prepareJob?.cancel()
             prepareJob = null
+        }
+        if (!keepExoVideoPlayer) {
+            ExoVideoEngine.release()
         }
         stopPositionTicker()
         releaseEffectsOnly()

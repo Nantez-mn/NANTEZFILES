@@ -743,19 +743,35 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
      * Soft-deletes file(s) into Trash (48h TTL) and removes ONLY their cached rows.
      * Guaranteed NO full-storage rescan.
      */
-    fun deleteFiles(files: List<ManagedFile>) {
+    fun deleteFiles(
+        files: List<ManagedFile>,
+        stopPlaybackIfCurrent: Boolean = true,
+        onResult: ((Int) -> Unit)? = null
+    ) {
         if (files.isEmpty()) return
         viewModelScope.launch {
             val uniqueFiles = files.distinctBy { it.id }
             val deletedIds = uniqueFiles.map { it.id }.toSet()
-            AudioPlaybackController.stopIfDeleted(deletedIds)
-            val moved = fileRepository.moveFilesToTrashWithoutRescan(uniqueFiles)
+            if (stopPlaybackIfCurrent) {
+                AudioPlaybackController.stopIfDeleted(deletedIds)
+            } else {
+                AudioPlaybackController.removeDeletedFromQueue(deletedIds)
+            }
+            com.example.ui.components.evictThumbnailForIds(deletedIds)
+            val moved = try {
+                fileRepository.moveFilesToTrashWithoutRescan(uniqueFiles)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                0
+            }
             _selectedIds.value = _selectedIds.value - deletedIds
             if (moved > 0) {
                 _events.emit(if (moved == 1) "Moved to Trash" else "Moved $moved to Trash")
             } else {
                 _events.emit("Could not move to Trash")
             }
+            onResult?.invoke(moved)
         }
     }
 
